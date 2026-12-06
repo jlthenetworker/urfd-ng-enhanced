@@ -1,6 +1,6 @@
 # Independent public deployment acceptance
 
-Review build only. Use a new disposable Ubuntu Server 24.04 x86-64 instance, never an existing reflector. Do not reuse production identities, credentials, DNS, bridge connections or transcoder settings. Record the exact Git commit under test. The earlier 1-vCPU/1-GiB/25-GB VPS succeeded with approximately 2.5 GiB total swap and one build job; this is an initial build target, not a capacity guarantee.
+Optional procedure for private beta operators; the maintainer closed mandatory pre-beta testing. Use a new disposable Ubuntu Server 24.04 x86-64 instance, never an existing reflector. Do not reuse production identities, credentials, DNS, bridge connections or transcoder settings. Record the exact Git commit under test. The earlier 1-vCPU/1-GiB/25-GB VPS succeeded with approximately 2.5 GiB total swap and one build job; this is an initial build target, not a capacity guarantee.
 
 ## Preparation
 - Arrange an authorized test reflector identity and an independent DNS A record pointing to the disposable instance. No AAAA record unless IPv6 service is deliberately supported and tested.
@@ -29,4 +29,4 @@ Supply the authorized identity, literal module letters (e.g. ABC), comma-separat
 ## Cleanup
 After collecting redacted evidence, remove test DNS records and delete the disposable VPS and separately billed resources. If retaining certificates or backups, protect them as secrets. A stopped VM may still incur charges.
 
-No release claim until the relevant acceptance evidence is recorded. A skipped test is not a pass.
+Record only observed results. A skipped test is not a pass; the maintainer has closed mandatory pre-beta acceptance.
