@@ -11,7 +11,9 @@ Use disposable environments only. Never aim tests at the existing production ref
 - [ ] Public selected radio UDP protocols reachable; internal admin ports private; real M17/DMR/YSF voice and module permission tests.
 - [x] Native generic supervisor: C++ validate/stage, add all 26 modules, remove added modules, authenticated runtime permissions, occupied UDP port rejection, exact rollback after injected health failure, and recovery after injected interruption.
 - [x] Authenticated activation API request, actual supervisor daemon queue processing, dual authorization gates, invalid confirmation and stale revision rejection, concurrent write protection on a loopback installation.
-- [ ] Browser/WSS activation, native bridge/transcoder health policy and operator enable/disable workflow. Keep activation off by default.
+- [x] Native operator enable/disable workflow, including preview, explicit confirmation, staged draft refusal, lock contention and unchanged INI/PID.
+- [x] Chromium loopback dashboard: authentication, module checkbox selection, validate/stage, cancel/confirm, actual restart, reauthentication, history and exact INI restoration.
+- [ ] Public WSS activation and native bridge/transcoder health policy. Keep activation off by default.
 - [ ] Final secret scan, third-party licensing review, release notes and independent operator install.
 
 Prior evidence: a previous review build passed initial install and manual HTTPS setup on a 1-vCPU/1-GiB Ubuntu 24.04 VPS; production-specific module lifecycle and rollback passed isolated testing. These are not substitutes for testing this exact generalized snapshot.
@@ -21,3 +23,5 @@ CI evidence: [Ubuntu review acceptance run #3](https://github.com/jlthenetworker
 CI evidence: [run #5](https://github.com/jlthenetworker/urfd-ng-enhanced/actions/runs/47638006462), commit `a600421e05a62bc32c610ff9ca1908c21db4b19e`: both jobs passed; real restart/rollback operations with directly submitted queue and injected failures, not end-to-end activation API or daemon queue processing.
 
 CI evidence: [run #9](https://github.com/jlthenetworker/urfd-ng-enhanced/actions/runs/47671024943), commit `409c37108c7245dd3354bfaae89d91e2115ce0a2`: both jobs successful, including native authenticated activation and concurrency acceptance. Public deployment and browser activation remain unverified.
+
+CI evidence: [run #12](https://github.com/jlthenetworker/urfd-ng-enhanced/actions/runs/47675485230), commit `be910925b33996a056f55b4ed0332aec738af9fa`: both jobs passed, including native operator controls and actual Chromium dashboard activation through loopback WS. Public TLS, radio traffic, bridge/transcoder integration, failed maintenance recovery and final licensing/secret review remain open.
