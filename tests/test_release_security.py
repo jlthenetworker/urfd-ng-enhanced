@@ -29,6 +29,13 @@ class SecurityTests(unittest.TestCase):
         self.assertIs(json.loads(data['health-policy.json'])['activation_allowed'], False)
         source = (ROOT / 'source/reflector/BMConfigManager.cpp').read_text()
         self.assertIn('const bool distributionActivationReady = false;', source)
+        # The disposable acceptance gate must be opt-in and never reachable from
+        # the installer, updater or default build configuration.
+        gate = source.split('#ifdef URF_ACTIVATION_TEST_GATE', 1)[1].split('#endif', 1)[0]
+        self.assertIn('#else\n    const bool distributionActivationReady = false;', gate)
+        self.assertEqual(source.count('distributionActivationReady = true'), 1)
+        for path in ('installer/wizard.py', 'installer/maintenance.py', 'source/config/urfd.mk', 'setup.sh', 'update.sh'):
+            self.assertNotIn('ACTIVATION_TEST_GATE', (ROOT / path).read_text(), path)
 
     def test_bridge_requires_explicit_password(self):
         # Source-level contract, not a compiled API test.

@@ -1559,7 +1559,9 @@ static json BMGeneralConfigEditLocked(const json &cmd)
         json sanitized = json::array();
         for (const auto &edit : edits) sanitized.push_back({{"section",edit.first.first},{"key",edit.first.second},{"value",edit.second}});
         json draftData={{"revision",revision},{"changes",sanitized},{"restart_required",restart}};
-        if (membership != edits.end()) draftData["candidate_revision"]=BMRevision(updated);
+        // Every draft records the natively validated candidate; the supervisor
+        // refuses activation unless it reproduces identical bytes.
+        draftData["candidate_revision"]=BMRevision(updated);
         const auto payload = draftData.dump(2) + "\n";
         if (!BMWriteFile(temp,payload)) return BMError("Cannot write draft");
         if (rename(temp.c_str(),draft.c_str())) { unlink(temp.c_str()); return BMError("Cannot publish draft"); }
@@ -1654,7 +1656,13 @@ json BMGeneralActivation(const json &cmd)
     std::lock_guard<std::mutex> lock(bmConfigMutex);
     const auto path = g_Reflector.GetConfigPath();
     // Distribution review gate: remove only after independent installation tests.
+#ifdef URF_ACTIVATION_TEST_GATE
+    // Disposable acceptance builds only (make ACTIVATION_TEST_GATE=true).
+    // Installer and updater never pass this option.
+    const bool distributionActivationReady = true;
+#else
     const bool distributionActivationReady = false;
+#endif
     if (!distributionActivationReady || path != "/usr/local/etc/urfd-ng/urfd.ini")
         return BMError("Activation supervisor is not enabled for this configuration");
     auto readPrivate = [](const std::string &p, std::string &out) {

@@ -33,6 +33,11 @@ endif
 
 LDFLAGS=-pthread -lcurl -lopus -lssl -lcrypto -lwebsockets
 
+# Disposable native acceptance only; never used by the installer or updater.
+ifeq ($(ACTIVATION_TEST_GATE), true)
+CFLAGS += -DURF_ACTIVATION_TEST_GATE
+endif
+
 ifeq ($(DHT), true)
 LDFLAGS += -lopendht
 else

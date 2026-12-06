@@ -120,6 +120,9 @@ def render(original,payload):
         lines.append(line)
     if any(hits.get(k)!=1 for k in edits):raise RuntimeError('Missing or duplicate target')
     updated=''.join(lines).encode()
+    # The native C++ stage records the SHA256 of its own validated candidate.
+    # Refuse if this independent renderer does not reproduce identical bytes.
+    if d.get('candidate_revision')!=sha(updated):raise RuntimeError('Candidate differs from natively validated bytes')
     return updated,portof(original),portof(updated)
 
 
@@ -332,7 +335,7 @@ def tests(root):
             assert self.running
     d=root/'transaction-tests';d.mkdir(mode=0o700);ini=d/'urfd.ini';old=b'[M17]\nPort = 17000\n';atomic(ini,old);svc=Fake();e=Engine(ini,d,svc)
     def stage(port):
-        current=private(ini);payload={'revision':sha(current),'restart_required':True,'changes':[{'section':'M17','key':'Port','value':str(port)}]};dump(e.draft,payload);dump(e.queue,{'revision':sha(current),'draft_revision':sha(private(e.draft))})
+        current=private(ini);candidate=re.sub(rb'Port = [0-9]+\n',b'Port = '+str(port).encode()+b'\n',current);payload={'revision':sha(current),'restart_required':True,'candidate_revision':sha(candidate),'changes':[{'section':'M17','key':'Port','value':str(port)}]};dump(e.draft,payload);dump(e.queue,{'revision':sha(current),'draft_revision':sha(private(e.draft))})
     def check(v,label):
         if not v:raise RuntimeError(label)
         print('[PASS]',label,flush=True)

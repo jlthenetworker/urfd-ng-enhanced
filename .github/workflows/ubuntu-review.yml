@@ -14,6 +14,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Secret and operator-identifier scan (tree + full history)
+        env:
+          URF_FORBIDDEN_REGEX: ${{ secrets.URF_FORBIDDEN_REGEX }}
+        run: tests/secret_scan.sh
       - name: Prerequisites
         run: |
           sudo apt-get update
@@ -60,10 +66,31 @@ jobs:
           sudo sh -c 'sha256sum /usr/local/etc/urfd-ng/urfd.ini > /root/urf-review-ini.sha'
           printf 'UPDATE REVIEW VM\n' | sudo ./update.sh --apply
           sudo sha256sum -c /root/urf-review-ini.sha
+      - name: Build disposable activation test-gate binary (never installed by wizard/updater)
+        run: |
+          cp -r source/reflector "$RUNNER_TEMP/testgate"
+          cp source/config/urfd.mk "$RUNNER_TEMP/testgate/urfd.mk"
+          make -s -C "$RUNNER_TEMP/testgate" -j2 DHT=false CRED_SQLITE=false CRED_MYSQL=false CRED_PGSQL=false ACTIVATION_TEST_GATE=true urfd
+          sudo install -o root -g root -m 0700 "$RUNNER_TEMP/testgate/urfd" /root/urfd-testgate
       - name: Native activation and recovery acceptance
         run: |
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 tests/native_activation_acceptance.py
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT URF_ACTIVATION_TEST_BINARY=/root/urfd-testgate python3 tests/native_activation_acceptance.py
           sudo sha256sum -c /root/urf-review-ini.sha
+      - name: Radio protocol smoke and live module permission (loopback)
+        run: |
+          sudo python3 tests/protocol_smoke.py --permissions
+          sudo sha256sum -c /root/urf-review-ini.sha
+      - name: Native failed-update rollback acceptance
+        run: |
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 tests/native_maintenance_acceptance.py
+          sudo sha256sum -c /root/urf-review-ini.sha
+      - name: Diagnostics on failure (sanitized; no INI contents)
+        if: failure()
+        run: |
+          sudo systemctl --no-pager status urfd-ng urf-review-web urf-config-supervisor || true
+          sudo journalctl --no-pager -n 150 -u urf-config-supervisor -u urf-review-web || true
+          sudo journalctl --no-pager -n 150 -u urfd-ng | grep -viE 'password|token|secret' || true
+          sudo ls -la /usr/local/etc/urfd-ng /var/lib/urf-config-supervisor || true
       - name: Uninstall and preserve operator data
         run: |
           printf 'UNINSTALL REVIEW VM\n' | sudo ./uninstall.sh --apply
@@ -71,3 +98,27 @@ jobs:
           ! systemctl is-active --quiet urfd-ng
           ! systemctl is-active --quiet urf-review-web
           ! systemctl is-active --quiet urf-config-supervisor
+  https_public:
+    if: inputs.native_install
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prerequisites (adds certbot and local Pebble ACME test CA)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential nlohmann-json3-dev libcurl4-gnutls-dev libopus-dev libssl-dev libwebsockets-dev pkg-config python3 iproute2 nginx time certbot pebble
+          sudo systemctl disable --now nginx
+      - name: Secure installation parents on disposable hosted runner
+        run: |
+          for d in /usr/local /usr/local/bin /usr/local/sbin /usr/local/etc /usr/local/share; do
+            sudo chown root:root "$d"; sudo chmod go-w "$d"
+          done
+      - name: HTTPS + public radio install, WSS policy, renewal hook, protocol smoke
+        run: sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT URF_TEST_PUBLIC_RADIO=1 tests/native_https_acceptance.sh
+      - name: Diagnostics on failure (sanitized; no INI contents)
+        if: failure()
+        run: |
+          sudo systemctl --no-pager status urfd-ng urf-review-web urf-config-supervisor || true
+          sudo journalctl --no-pager -n 100 -u urf-review-web -u urf-config-supervisor || true
+          sudo ss -lntu || true

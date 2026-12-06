@@ -36,6 +36,20 @@ ExecStart=/usr/local/bin/urfd-ng /usr/local/etc/urfd-ng/urfd.ini
 Restart=on-failure
 RestartSec=3
 UMask=0077
+# Runs as root because the transaction design requires root-owned private files.
+# Confine writes to the configuration directory and drop unneeded kernel access.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/usr/local/etc/urfd-ng
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 [Install]
 WantedBy=multi-user.target
 '''
@@ -49,6 +63,14 @@ ExecReload=/usr/sbin/nginx -t -c /etc/urf-review-nginx.conf
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
 [Install]
 WantedBy=multi-user.target
 '''

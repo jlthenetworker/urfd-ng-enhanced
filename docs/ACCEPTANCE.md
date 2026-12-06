@@ -1,17 +1,41 @@
 # Release acceptance checklist
 
-Use disposable environments only. Never aim tests at the existing production reflector. GitHub Actions can cover local regressions and compilation on Ubuntu 24.04; the optional native job additionally exercises install/update/uninstall on its disposable hosted VM. Hosted runner capacity is not representative of a 1 GiB VPS.
+Disposable environments only. Never aim tests at the existing production reflector.
 
-- [x] Exact latest C++ sources compile with the native validator on Ubuntu 24.04.
-- [x] All 48 local regression tests pass (no skipped root/proxy tests in CI).
-- [x] Native fresh install, service startup, authenticated monitor, and loopback dashboard pass.
-- [x] Native update preserves byte-identical INI and succeeds; uninstall preserves private operator data and stops managed services.
-- [ ] Failed native update restores previous software; document manual recovery after power loss.
-- [ ] Automated HTTPS issuance, WSS login, renewal dry-run and reload hook verified against a real DNS hostname.
-- [ ] Public selected radio UDP protocols reachable; internal admin ports private; real M17/DMR/YSF voice and module permission tests.
-- [ ] Native generic supervisor: activate add/remove module, all 26 modules, exact rollback, interrupted recovery, concurrent writes and bridge/transcoder policy. Keep activation off until this passes.
-- [ ] Final secret scan, third-party licensing review, release notes and independent operator install.
+Evidence key: **LXD** = fresh `ubuntu:24.04` system container (unmodified stock
+`/usr/local` permissions) on the maintainer's agent host, driven by
+`tests/lxd-acceptance.sh`. **CI** = GitHub-hosted `ubuntu-24.04` runner via
+`.github/workflows/ubuntu-review.yml`. **VPS** = real public host.
 
-Prior evidence: a previous review build passed initial install and manual HTTPS setup on a 1-vCPU/1-GiB Ubuntu 24.04 VPS; production-specific module lifecycle and rollback passed isolated testing. These are not substitutes for testing this exact generalized snapshot.
+| Gate | Status | Evidence |
+|---|---|---|
+| C++ compiles with native validator (Ubuntu 24.04) | ✅ | CI run #3 (b5f5a6d); LXD 2026-12-06 (this snapshot) |
+| Regression suite, no skips as root | ✅ 49 tests | LXD 2026-12-06 |
+| Secret/identifier scan, tree + history | ✅ tree + local history; ⏳ GitHub history | `tests/secret_scan.sh`; CI step added (optional private `URF_FORBIDDEN_REGEX` secret) |
+| Fresh install, services, authenticated monitor, dashboard | ✅ | CI #3; LXD (stock permissions, hardened units) |
+| Update preserves byte-identical INI | ✅ | CI #3; LXD |
+| Failed update restores previous software | ✅ | LXD `tests/native_maintenance_acceptance.py` (injected non-starting binary → rollback, manifest verified, services healthy) |
+| Uninstall preserves data, stops services | ✅ | CI #3; LXD |
+| Activation: A–Z add/remove, exact baseline | ✅ | LXD `tests/native_activation_acceptance.py` |
+| Activation: successful M17 port change + reversal | ✅ | LXD (new UDP listener verified) |
+| Activation: occupied port, injected health failure, interruption + journal recovery | ✅ | LXD (real systemd stop/start) |
+| Activation: concurrent mutation (queued, held lock, stale draft, stale revision) | ✅ | LXD |
+| Activation: background supervisor under its systemd sandbox | ✅ | LXD |
+| Activation: authenticated C++ review → confirm `RESTART` → queue → supervisor | ✅ test-gate build only | LXD; installed build keeps gate closed (verified) |
+| Native C++/Python candidate hash agreement | ✅ | Draft records `candidate_revision`; engine refuses mismatch (unit + native) |
+| Bridge/transcoder topology under activation | ❌ not tested | Health policy fails closed unless explicitly configured |
+| HTTPS: automated webroot issuance, redirect, verifying TLS | ✅ local ACME (Pebble) | LXD `tests/native_https_acceptance.sh`; ⏳ real DNS + Let's Encrypt |
+| WSS Origin policy (same → 101, cross/missing → 403) | ✅ | LXD |
+| Renewal + certificate-scoped deploy hook reload | ✅ forced renewal (Pebble) | LXD; ⏳ real `certbot.timer` on VPS |
+| Admin 10101 / WS 10102 / HTTP 8080 loopback only | ✅ | LXD (inside, and unreachable from another host) |
+| Public radio: selected UDP on 0.0.0.0, unselected absent | ✅ | LXD `--public-radio` |
+| M17 link/relay between two clients, payload intact; NACK unknown module | ✅ | LXD loopback, non-loopback interface, and from another host across the LXD bridge |
+| YSF poll answered; MMDVM unknown ID refused | ✅ | LXD |
+| Live module permission apply (M17 refused, then restored) | ✅ | LXD, INI byte-identical afterwards |
+| Real radios / hotspots (M17, DMR via openSPOT/MMDVM, YSF) over the internet | ⏳ | Needs VPS + operator radios |
+| Re-run of all of the above on GitHub Actions for the final commit | ⏳ | Needs repository access |
+| Third-party licensing inventory | ✅ | `THIRD-PARTY-NOTICES.md` (engineering review, not legal advice) |
+| Independent operator install (Phase 11J) | ⏳ | — |
 
-CI evidence: [Ubuntu review acceptance run #3](https://github.com/jlthenetworker/urfd-ng-enhanced/actions/runs/47635291718), commit `b5f5a6d93a05b9b5bd220f0871beba4485ecde1c`, both jobs successful on December 6, 2026. Hosted runner installation parent permissions were secured before install; this does not validate unmodified host permissions, public HTTPS, public radio traffic or native activation.
+Not covered by any test: real power loss, IPv6, transcoder hardware, external
+bridges, directory registration, long-duration load, audio quality.

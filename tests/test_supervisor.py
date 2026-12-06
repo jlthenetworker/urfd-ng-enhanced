@@ -25,7 +25,8 @@ class SupervisorTests(unittest.TestCase):
     def arm(self):
         self.policy['activation_allowed']=True;m.dump(self.state/'health-policy.json',self.policy);m.atomic(self.path('.activation-enabled'),b'production-v1\n')
     def stage(self,port='17001'):
-        old=m.private(self.ini);d={'revision':m.sha(old),'restart_required':True,'changes':[{'section':'M17','key':'Port','value':port}]}
+        old=m.private(self.ini);new=old.replace(b'Port = 17000\n',b'Port = '+port.encode()+b'\n');self.assertNotEqual(old,new)
+        d={'revision':m.sha(old),'restart_required':True,'candidate_revision':m.sha(new),'changes':[{'section':'M17','key':'Port','value':port}]}
         m.dump(self.path('.general-draft.json'),d);m.dump(self.path('.activation-request.json'),{'revision':m.sha(old),'draft_revision':m.sha(m.private(self.path('.general-draft.json')))})
     def factory(self,mod,policy):
         owner=self
@@ -57,6 +58,11 @@ class SupervisorTests(unittest.TestCase):
     def test_membership_hash(self):
         self.arm();old=m.private(self.ini);new=old.replace(b'[Modules]\n',b'[Modules]\nDescriptionZ = Module Z\nProtocolsZ = M17\n').replace(b'Modules = AB\n',b'Modules = ABZ\n');d={'revision':m.sha(old),'restart_required':True,'candidate_revision':m.sha(new),'changes':[{'section':'Modules','key':'Modules','value':'ABZ'}]};m.dump(self.path('.general-draft.json'),d);m.dump(self.path('.activation-request.json'),{'revision':m.sha(old),'draft_revision':m.sha(m.private(self.path('.general-draft.json')))})
         self.cycle();self.assertEqual(m.private(self.ini),new);self.assertEqual(m.expected_modules(new)['Z'],{'M17'})
+    def test_candidate_mismatch_rejected(self):
+        self.arm();self.stage();p=self.path('.general-draft.json');d=json.loads(m.private(p));d['candidate_revision']='0'*64;m.dump(p,d)
+        m.dump(self.path('.activation-request.json'),{'revision':m.sha(self.old),'draft_revision':m.sha(m.private(p))})
+        self.cycle();self.assertEqual(m.private(self.ini),self.old);self.assertNotIn('stop',self.calls)
+        self.assertEqual(json.loads(m.private(self.path('.activation-history.json')))[-1]['result'],'REJECTED')
     def test_invalid_marker(self):
         self.arm();m.atomic(self.path('.activation-enabled'),b'bad\n');self.stage();self.assertFalse(self.cycle()['healthy']);self.assertEqual(self.calls,[])
 
