@@ -1,6 +1,6 @@
 # URFD-NG Enhanced — private distribution review (Phase 11B)
 
-**Not installable. Do not run on a production host or publish this snapshot.**
+**Historical development log.** The warnings and pending tests below describe earlier snapshots, not the current private beta. For current installation use [the enhanced installation guide](docs/INSTALL-ENHANCED.md); for verified results and the maintainer's closeout decision see [acceptance](docs/ACCEPTANCE.md). Do not use this as an upgrade to an existing reflector.
 
 Based on local upstream commit `aa556acfe7cfa51705761d8f24e14a3d52ca16ac` and enhanced deployed source. Upstream GPL version 3 texts are retained in `source/LICENSE` and `source/tcd/LICENSE`; file-level notices remain. Review bundled third-party code and licenses before release.
 
