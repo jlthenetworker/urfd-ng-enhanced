@@ -141,6 +141,7 @@ def main():
     if a.action=='update':
         with tempfile.TemporaryDirectory(prefix='urf-update-build-') as tmp:
             src=Path(tmp)/'reflector';shutil.copytree(w.ROOT/'source/reflector',src)
+            shutil.copyfile(w.ROOT/'source/config/urfd.mk',src/'urfd.mk')
             w.run('/usr/bin/time','-v','make','-C',str(src),'-j1','DHT=false','CRED_SQLITE=false','CRED_MYSQL=false','CRED_PGSQL=false','urfd','inicheck',timeout=7200)
             with locked():
                 files=verify();baseline();w.run(str(src/'inicheck'),'-q',str(w.DATA/'urfd.ini'),capture_output=True);update(files,update_payload(src))
