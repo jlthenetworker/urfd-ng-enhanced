@@ -1,5 +1,7 @@
 # Installing urfd and tcd by hand
 
+> **Upstream reference only.** These paths, templates and service commands do not describe the enhanced native installer. Use [the enhanced guide](../../docs/INSTALL-ENHANCED.md). Do not combine both deployment methods.
+
 **English** | [Deutsch](INSTALL-ADVANCED.de.md)
 
 This guide is for people who know their way around Linux and want to set things up themselves: the reflector in Docker without the setup script, the reflector without Docker, the dashboard on their own web server, the transcoder alone. The easy way is [`setup.sh`](../setup.sh), see [INSTALL.md](INSTALL.md); it does the Docker steps below for you.
