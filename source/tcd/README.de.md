@@ -1,5 +1,7 @@
 # tcd — Hybrider Transcoder für digitale Sprache
 
+> **Enhanced-Beta:** TCD wird nicht vom Enhanced-Assistenten installiert. Die Upstream-Vorlage `config/tcd.ini` fehlt in dieser Distribution. Eine eigene private Konfiguration und ein separater Build sind erforderlich; externe TCD-Integration wurde nicht unabhängig abgenommen.
+
 [English](README.md) | **Deutsch**
 
 **Version 0.23.17** — der Transcoder von [urfd-ng](../README.de.md), im Ordner `tcd/` desselben Repositorys. Basiert auf [n7tae/tcd](https://github.com/n7tae/tcd). Was sich von Version zu Version geändert hat, steht in den [Release Notes](https://github.com/jcmerg/urfd-ng/releases).
