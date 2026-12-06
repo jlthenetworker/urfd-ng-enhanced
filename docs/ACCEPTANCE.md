@@ -6,7 +6,8 @@ Use disposable environments only. Never aim tests at the existing production ref
 - [x] All 48 local regression tests pass (no skipped root/proxy tests in CI).
 - [x] Native fresh install, service startup, authenticated monitor, and loopback dashboard pass.
 - [x] Native update preserves byte-identical INI and succeeds; uninstall preserves private operator data and stops managed services.
-- [ ] Failed native update restores previous software; document manual recovery after power loss.
+- [x] Failed native update restores previous software and manifest, retains private backup and preserves operator data.
+- [ ] Document manual maintenance recovery after power loss; no automated power-loss recovery claimed.
 - [ ] Automated HTTPS issuance, WSS login, renewal dry-run and reload hook verified against a real DNS hostname.
 - [ ] Public selected radio UDP protocols reachable; internal admin ports private; real M17/DMR/YSF voice and module permission tests.
 - [x] Native generic supervisor: C++ validate/stage, add all 26 modules, remove added modules, authenticated runtime permissions, occupied UDP port rejection, exact rollback after injected health failure, and recovery after injected interruption.
@@ -28,3 +29,5 @@ CI evidence: [run #9](https://github.com/jlthenetworker/urfd-ng-enhanced/actions
 CI evidence: [run #12](https://github.com/jlthenetworker/urfd-ng-enhanced/actions/runs/47675485230), commit `be910925b33996a056f55b4ed0332aec738af9fa`: both jobs passed, including native operator controls and actual Chromium dashboard activation through loopback WS. Public TLS, radio traffic, bridge/transcoder integration, failed maintenance recovery and final licensing/secret review remain open.
 
 Audit evidence: [Release source audit run #1](https://github.com/jlthenetworker/urfd-ng-enhanced/actions/runs/47677910786), commit `1eb69bf35cccef63320684c47729320466dfc076`: 482 path/blob pairs in 29 commits, zero findings. This heuristic check is not a comprehensive secret scan or licensing certification.
+
+CI evidence: [run #13](https://github.com/jlthenetworker/urfd-ng-enhanced/actions/runs/47678258546), commit `e671ff2d02eb123f0054d4d605f48f8a855a5d4c`: both jobs passed, including actual failed-update health check and rollback. Power-loss recovery was not exercised.
