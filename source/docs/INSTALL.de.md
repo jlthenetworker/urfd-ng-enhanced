@@ -1,5 +1,7 @@
 # urfd und tcd installieren
 
+> **Nur Upstream-Referenz.** Für die native Enhanced-Beta siehe [aktuelle Installationsanleitung](../../docs/INSTALL-ENHANCED.md). Die folgenden Docker- und Setup-Befehle sind keine Enhanced-Installationsanleitung.
+
 [English](INSTALL.md) | **Deutsch**
 
 Diese Anleitung richtet mit dem Setup-Script einen URF-Reflektor mit Web-Dashboard und auf Wunsch den Transcoder tcd ein. Linux-Kenntnisse brauchst du dafür kaum, nur ein paar Befehle zum Eintippen. Das Script stellt ein paar Fragen, schreibt die Konfiguration für dich und baut und startet alles.
