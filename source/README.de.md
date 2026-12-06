@@ -1,5 +1,7 @@
 # urfd-ng - Universal Digital Voice Reflector und Transcoder
 
+> **Enhanced-Beta:** Dies ist die beibehaltene Upstream-Dokumentation. Für die native Enhanced-Installation siehe [aktuelle Installationsanleitung](../docs/INSTALL-ENHANCED.md) und `setup.sh` im Hauptverzeichnis. Upstream-Setup, Docker-Anleitungen und fehlende Vorlagen sind nicht Bestandteil des Enhanced-Installers.
+
 [English](README.md) | **Deutsch**
 
 Basiert auf [urfd](https://github.com/n7tae/urfd) von Thomas Early N7TAE, mit erweiterten Funktionen, dem hybriden Transcoder [tcd](tcd/) und einem Setup-Script, das beides installiert.
