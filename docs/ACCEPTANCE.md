@@ -8,13 +8,15 @@ Use disposable environments only. Never aim tests at the existing production ref
 - [x] Native update preserves byte-identical INI and succeeds; uninstall preserves private operator data and stops managed services.
 - [x] Failed native update restores previous software and manifest, retains private backup and preserves operator data.
 - [x] Document manual maintenance recovery after power loss (guidance only; not runtime-tested). See [maintenance recovery](MAINTENANCE-RECOVERY.md).
-- [ ] Automated HTTPS issuance, WSS login, renewal dry-run and reload hook verified against a real DNS hostname.
-- [ ] Public selected radio UDP protocols reachable; internal admin ports private; real M17/DMR/YSF voice and module permission tests.
+- [x] Automated HTTPS issuance, authenticated public dashboard, renewal dry-run and manually invoked scoped reload hook on a disposable VPS. Actual scheduled renewal not observed.
+- [x] Public IPv4 radio listeners for M17/DMR/YSF and loopback-only internal TCP listeners; external YSF connection, inbound transmission and DG-ID routing A/B/C, live YSF permission denial/restoration; DMR hotspot connection after local ID lookup provisioning.
+- [ ] Independently evidenced M17 traffic, DMR voice routing and bidirectional audio; operator reports all good but detailed evidence was not supplied. Testing closed at operator request.
 - [x] Native generic supervisor: C++ validate/stage, add all 26 modules, remove added modules, authenticated runtime permissions, occupied UDP port rejection, exact rollback after injected health failure, and recovery after injected interruption.
 - [x] Authenticated activation API request, actual supervisor daemon queue processing, dual authorization gates, invalid confirmation and stale revision rejection, concurrent write protection on a loopback installation.
 - [x] Native operator enable/disable workflow, including preview, explicit confirmation, staged draft refusal, lock contention and unchanged INI/PID.
 - [x] Chromium loopback dashboard: authentication, module checkbox selection, validate/stage, cancel/confirm, actual restart, reauthentication, history and exact INI restoration.
-- [ ] Public WSS activation and native bridge/transcoder health policy. Keep activation off by default.
+- [x] Public dashboard module addition/removal via authenticated restart activation, with two successful activation history entries and original module membership restored.
+- [ ] Native bridge/transcoder health policy with external endpoints. Keep activation off by default.
 - [x] Heuristic tracked-source and reachable Git history audit: zero findings at audited commit.
 - [ ] Complete manual credential/provenance and third-party licensing review, release notes and independent operator install.
 
@@ -33,3 +35,7 @@ Audit evidence: [Release source audit run #1](https://github.com/jlthenetworker/
 CI evidence: [run #13](https://github.com/jlthenetworker/urfd-ng-enhanced/actions/runs/47678258546), commit `e671ff2d02eb123f0054d4d605f48f8a855a5d4c`: both jobs passed, including actual failed-update health check and rollback. Power-loss recovery was not exercised.
 
 Public test procedure: [independent deployment acceptance](PUBLIC-ACCEPTANCE.md).
+
+## Public beta closeout — December 6, 2026
+
+Operator supplied successful installer, service, listener, HTTPS redirect, certificate renewal simulation and reload-hook output on Ubuntu 24.04.5, 1 vCPU, 961 MiB RAM, 2.5 GiB swap. Idle memory used: 304 MiB, available: 656 MiB. Browser screenshots evidenced public module addition/removal and YSF inbound routing; operator confirmed live permission denial/restoration. DMR authentication initially failed because the generated local DMR ID database was empty; adding the operator's verified ID/callsign mapping resolved the connection. Do not ship that personal mapping. Automatic directory provisioning remains unimplemented. The operator requested no further testing. This is a private beta review snapshot, not a fully accepted public release. Independent operator installation, manual licensing/provenance and credential review, external bridge/transcoder tests, and real audio forwarding evidence remain open. Rotate any test credentials exposed in troubleshooting or destroy the disposable instance. Do not store credentials or personal radio identifiers in the repository.
