@@ -59,9 +59,11 @@ def main():
                 login.get_by_role('button',name='Sign in',exact=True).click()
             expect(login).to_be_visible()
             sign_in('invalid-test-password')
-            expect(page.locator('#login-error')).to_be_visible()
+            expect(page.locator('#login-error')).to_contain_text('invalid')
+            # AdminSocket enforces a two-second cooldown after the first bad login.
+            page.wait_for_timeout(2500)
             sign_in(cfg['Admin']['Password'])
-            expect(content).to_be_visible()
+            expect(content).to_be_visible(timeout=30000)
             expect(page.locator('#admin-password')).to_have_value('')
             print('[PASS] Browser rejected incorrect password and authenticated over real WebSocket',flush=True)
             section=page.locator('#sec-general-config')
