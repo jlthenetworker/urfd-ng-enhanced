@@ -1,5 +1,7 @@
 # Installing urfd and tcd
 
+> **Upstream reference only.** The enhanced native beta uses the repository-root setup script and [current installation guide](../../docs/INSTALL-ENHANCED.md). Do not follow the Docker/setup commands below for an enhanced installation.
+
 **English** | [Deutsch](INSTALL.de.md)
 
 This guide sets up a URF reflector, with its web dashboard and optionally the tcd transcoder, using the setup script. You need no Linux experience beyond typing a few commands. The script asks a handful of questions, writes the configuration for you, and builds and starts everything.
