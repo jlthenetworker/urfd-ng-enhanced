@@ -17,4 +17,4 @@ From the matching source checkout, run `sudo python3 installer/activation_contro
 
 To revoke authorization, run `sudo python3 installer/activation_control.py disable --apply` and type `DISABLE ACTIVATION`. Wait for any pending activation or recovery to finish first. Discard unnecessary drafts and disable activation before maintenance. Do not delete transaction journals or private rollback backups to bypass a refusal.
 
-Only module membership and the M17 port are supported for restart activation. The loopback browser workflow and native authorization controls passed CI run #12; public WSS, bridge/transcoder operation and broader deployment remain acceptance gates.
+Only module membership and the M17 port are supported for restart activation. The loopback browser workflow and native authorization controls passed CI run #12; public dashboard module addition/removal also succeeded on the beta VPS. External bridge/transcoder operation remains an evidence gap; see the maintainer closeout decision in [acceptance](ACCEPTANCE.md).
