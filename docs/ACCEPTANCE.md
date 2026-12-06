@@ -21,7 +21,7 @@ Evidence key: **LXD** = fresh `ubuntu:24.04` system container (unmodified stock
 | Activation: occupied port, injected health failure, interruption + journal recovery | ✅ | LXD (real systemd stop/start) |
 | Activation: concurrent mutation (queued, held lock, stale draft, stale revision) | ✅ | LXD |
 | Activation: background supervisor under its systemd sandbox | ✅ | LXD |
-| Activation off by default: C++ API closed unarmed, with marker only, with policy only | ✅ | LXD 2026-12-06 harness phase 0; ⏳ CI |
+| Activation off by default: C++ API closed unarmed, with marker only, with policy only | ✅ | LXD 2026-12-06 harness phase 0 + CI run #7 |
 | Operator `activation enable/disable` (typed confirmation, monitor confirmation, revert) | ✅ | LXD phases 0/3; 5 unit tests (wrong confirmation, pending request, held lock, unconfirmed revert) |
 | Activation: authenticated C++ review → confirm `RESTART` → queue → supervisor, installed binary | ✅ | LXD phase 3 (port + membership) |
 | Update/uninstall refused while activation enabled | ✅ | LXD `native_maintenance_acceptance.py` |
@@ -36,7 +36,7 @@ Evidence key: **LXD** = fresh `ubuntu:24.04` system container (unmodified stock
 | YSF poll answered; MMDVM unknown ID refused | ✅ | LXD |
 | Live module permission apply (M17 refused, then restored) | ✅ | LXD, INI byte-identical afterwards |
 | Real radios / hotspots (M17, DMR via openSPOT/MMDVM, YSF) over the internet | ⏳ | Needs VPS + operator radios |
-| GitHub Actions, all three jobs | ✅ run #6 (`c9c0707`, before activation switch); ⏳ run #7 | https://github.com/jlthenetworker/urfd-ng-enhanced/actions/runs/47664987960 |
+| GitHub Actions, all three jobs | ✅ run #7 (`f711c82`, includes activation switch); run #6 (`c9c0707`) | https://github.com/jlthenetworker/urfd-ng-enhanced/actions/runs/47666822690 |
 | Third-party licensing inventory | ✅ | `THIRD-PARTY-NOTICES.md` (engineering review, not legal advice) |
 | Independent operator install (Phase 11J) | ⏳ | — |
 
