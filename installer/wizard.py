@@ -157,6 +157,7 @@ def install(options, https=None):
     # Build in a private temporary copy; never use upstream make install.
     with tempfile.TemporaryDirectory(prefix='urf-native-build-') as tmp:
         src=Path(tmp)/'reflector'; shutil.copytree(ROOT/'source/reflector',src)
+        shutil.copyfile(ROOT/'source/config/urfd.mk',src/'urfd.mk')
         run('/usr/bin/time','-v','make','-C',str(src),'-j1','DHT=false','CRED_SQLITE=false','CRED_MYSQL=false','CRED_PGSQL=false','urfd','inicheck',timeout=7200)
         assert_fresh()
         if https: tls.preflight(*https)
