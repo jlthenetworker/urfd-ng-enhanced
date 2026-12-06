@@ -1655,15 +1655,11 @@ json BMGeneralActivation(const json &cmd)
 {
     std::lock_guard<std::mutex> lock(bmConfigMutex);
     const auto path = g_Reflector.GetConfigPath();
-    // Distribution review gate: remove only after independent installation tests.
-#ifdef URF_ACTIVATION_TEST_GATE
-    // Disposable acceptance builds only (make ACTIVATION_TEST_GATE=true).
-    // Installer and updater never pass this option.
-    const bool distributionActivationReady = true;
-#else
-    const bool distributionActivationReady = false;
-#endif
-    if (!distributionActivationReady || path != "/usr/local/etc/urfd-ng/urfd.ini")
+    // Restart activation is built in but OFF by default. It is enabled only when
+    // the operator runs "urf-config-supervisor activation enable", which writes
+    // BOTH the root-private marker and activation_allowed=true in the root-private
+    // health policy. Either one alone keeps the request path closed.
+    if (path != "/usr/local/etc/urfd-ng/urfd.ini")
         return BMError("Activation supervisor is not enabled for this configuration");
     auto readPrivate = [](const std::string &p, std::string &out) {
         struct stat st {};
@@ -1671,7 +1667,15 @@ json BMGeneralActivation(const json &cmd)
     };
     std::string marker;
     if (!readPrivate(path+".activation-enabled",marker) || marker!="production-v1\n")
-        return BMError("Activation supervisor is not enabled");
+        return BMError("Restart activation is disabled on this server (operator: urf-config-supervisor activation enable)");
+    {
+        std::string rawPolicy;
+        if (!readPrivate("/var/lib/urf-config-supervisor/health-policy.json",rawPolicy))
+            return BMError("Restart activation is disabled on this server");
+        const auto policy=json::parse(rawPolicy,nullptr,false);
+        if (!policy.is_object() || !policy.contains("activation_allowed") || policy["activation_allowed"]!=true)
+            return BMError("Restart activation is disabled on this server");
+    }
     const auto action=cmd.value("action",std::string());
     const auto queue=path+".activation-request.json";
     const auto history=path+".activation-history.json";
@@ -1697,11 +1701,12 @@ json BMGeneralActivation(const json &cmd)
         const bool allowed=(section=="M17" && key=="Port") || (section=="Modules" && key=="Modules" && d["changes"].size()==1);
         if (!allowed || BMGeneralPolicy(section,key)!="restart" || !BMGeneralValue(section,key,value) || !seen.emplace(section,key).second) return BMError("Unsupported activation setting");
     }
-    if (seen.count({"Modules","Modules"})) {
+    {
+        // Re-validate every draft natively; the staged candidate must still match.
         auto checked=BMGeneralConfigEditLocked(json{{"action","validate"},{"revision",revision},{"changes",d["changes"]}});
         if (checked.value("status",std::string())!="ok") return checked;
         if (!d.contains("candidate_revision") || !d["candidate_revision"].is_string() || d["candidate_revision"]!=checked["candidate_revision"])
-            return BMError("Module candidate changed; stage a new draft");
+            return BMError("Candidate changed; stage a new draft");
     }
     if (action=="review") return {{"status","ok"},{"revision",revision},{"draft_revision",draftRevision},{"changes",d["changes"]}};
     if (cmd.value("confirmation",std::string())!="RESTART" || cmd.value("revision",std::string())!=revision || cmd.value("draft_revision",std::string())!=draftRevision)

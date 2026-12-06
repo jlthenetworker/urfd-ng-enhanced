@@ -46,6 +46,22 @@ def main():
         subprocess.run(['systemctl', 'is-active', '--quiet', unit], check=True, timeout=10)
     ok('Failed native update (non-starting binary) rolled back: manifest verified, data unchanged, services healthy')
 
+    sup = '/usr/local/sbin/urf-config-supervisor'
+    r = subprocess.run([sup, 'activation', 'enable'], input='ENABLE RESTART ACTIVATION\n', capture_output=True, text=True, timeout=180)
+    require(r.returncode == 0, 'enable failed')
+    try:
+        for action in ('update', 'uninstall'):
+            r = subprocess.run([sys.executable, str(ROOT / 'installer/maintenance.py'), action, '--apply'],
+                               input=action.upper() + ' REVIEW VM\n', capture_output=True, text=True, timeout=300)
+            require(r.returncode != 0 and 'activation disable' in r.stderr, action + ' not refused while activation enabled')
+            for unit in w.UNITS:
+                subprocess.run(['systemctl', 'is-active', '--quiet', unit], check=True, timeout=10)
+    finally:
+        r = subprocess.run([sup, 'activation', 'disable'], capture_output=True, text=True, timeout=180)
+    require(r.returncode == 0, 'disable failed')
+    require(hashlib.sha256((w.DATA / 'urfd.ini').read_bytes()).hexdigest() == ini_before, 'INI changed')
+    ok('Update and uninstall refused while restart activation enabled; services untouched')
+
 
 if __name__ == '__main__':
     main()

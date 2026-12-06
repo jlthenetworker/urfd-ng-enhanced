@@ -9,10 +9,12 @@ Phases (each prints [PASS] lines; any failure raises and exits non-zero):
      transaction-lock contention.
   2. Background supervisor systemd service (real sandbox) executing queued
      port activation and reversal.
-  3. Optional (URF_ACTIVATION_TEST_BINARY=<path to ACTIVATION_TEST_GATE build>):
-     authenticated C++ review/confirm/queue API end to end, including wrong
-     confirmation, duplicate request, and membership add/remove. The original
-     installed binary is restored byte-for-byte afterwards.
+  0. Off by default: the installed C++ request path refuses while unarmed, with
+     the marker alone, and with the policy flag alone; then the operator command
+     "urf-config-supervisor activation enable" arms it (typed confirmation).
+  3. Authenticated C++ review/confirm/queue API of the INSTALLED binary end to
+     end, including wrong confirmation, duplicate request, and membership
+     add/remove; then "activation disable" disarms it and the API refuses again.
 """
 import fcntl
 import importlib.util
@@ -72,7 +74,6 @@ def main():
             v.get(('IP Addresses', 'IPv4Binding')) == ['127.0.0.1'] and
             v.get(('Modules', 'Modules')) == ['ABC'] and
             policy.get('activation_allowed') is False, 'Unexpected test installation')
-    test_bin = os.environ.get('URF_ACTIVATION_TEST_BINARY')
 
     def path(s):
         return Path(str(INI) + s)
@@ -157,15 +158,32 @@ def main():
             return {}
 
     original_port = str(m.portof(original))
-    swapped = False
-    svc('stop', 'urf-config-supervisor.service')
+
+    def cli(action, answer=None):
+        r = subprocess.run(['/usr/local/sbin/urf-config-supervisor', 'activation', action],
+                           input=(answer or '') + '\n', capture_output=True, text=True, timeout=180)
+        return r.returncode, r.stdout + r.stderr
+
+    def gate_open():
+        return api('general_config_activation', action='status').get('status') == 'ok'
     try:
-        policy['activation_allowed'] = True
-        m.dump(policy_path, policy)
+        # ---- Phase 0: off by default, operator switch ----
+        require(not gate_open(), 'Activation API open on a fresh install')
         m.atomic(marker, b'production-v1\n')
-        require(api('general_config_activation', action='status').get('status') != 'ok',
-                'Distribution request gate unexpectedly open in installed build')
-        ok('Installed build keeps C++ activation request gate closed')
+        require(not gate_open(), 'Activation API open with marker but policy disabled')
+        m.remove(marker)
+        p2 = dict(policy, activation_allowed=True)
+        m.dump(policy_path, p2)
+        require(not gate_open(), 'Activation API open with policy flag but no marker')
+        m.atomic(policy_path, original_policy)
+        rc, text = cli('enable', 'yes')
+        require(rc != 0 and not os.path.lexists(marker), 'Enable accepted without exact confirmation')
+        rc, text = cli('enable', 'ENABLE RESTART ACTIVATION')
+        require(rc == 0 and 'ENABLED (confirmed by monitor)' in text and gate_open(), 'Operator enable failed: ' + text[-300:])
+        policy = json.loads(m.private(policy_path))
+        require(policy.get('activation_allowed') is True, 'Policy not armed by enable')
+        ok('Off by default (C++ needs marker AND policy); operator enable command arms it with typed confirmation')
+        svc('stop', 'urf-config-supervisor.service')
 
         # ---- Phase 1: synchronous engine, real systemd stop/start ----
         initial_pid = m.pid()
@@ -297,52 +315,45 @@ def main():
         require(m.private(INI) == original, 'Background reversal mismatch')
         ok('Background supervisor service (systemd sandbox) activated and reversed M17 port')
 
-        # ---- Phase 3: authenticated C++ review/confirm API (test-gate build) ----
-        if test_bin:
-            svc('stop', 'urf-config-supervisor.service')
-            svc('stop', 'urfd-ng.service')
-            m.atomic(BIN, Path(test_bin).read_bytes())
-            BIN.chmod(0o755)
-            swapped = True
-            svc('start', 'urfd-ng.service')
-            wait_api()
-            svc('start', 'urf-config-supervisor.service')
-            require(api('general_config_activation', action='status').get('status') == 'ok', 'Test gate build not open')
-
-            def via_api(section, key, value, expected='ACTIVATED'):
-                stage(section, key, value, queue_it=False)
-                review = api('general_config_activation', action='review')
-                require(review.get('status') == 'ok' and review.get('revision') == m.sha(m.private(INI))
-                        and review.get('draft_revision') == m.sha(m.private(draft)), 'Review mismatch')
-                bad = api('general_config_activation', action='activate', revision=review['revision'],
-                          draft_revision=review['draft_revision'], confirmation='restart')
-                require(bad.get('status') != 'ok' and not queue.exists(), 'Unconfirmed activation queued')
-                n = history_len()
-                good = api('general_config_activation', action='activate', revision=review['revision'],
-                           draft_revision=review['draft_revision'], confirmation='RESTART')
-                require(good.get('status') == 'ok', 'Confirmed activation refused: ' + str(good.get('message', '')))
-                dup = api('general_config_activation', action='activate', revision=review['revision'],
-                          draft_revision=review['draft_revision'], confirmation='RESTART')
-                require(dup.get('status') != 'ok', 'Duplicate activation accepted')
-                wait_background(n, expected)
-                st = api('general_config_activation', action='status')
-                require(st.get('status') == 'ok' and st['history'][-1]['result'] == expected, 'Status history mismatch')
-            target = free_port()
-            via_api('M17', 'Port', str(target))
-            require(m.portof(m.private(INI)) == target, 'API port activation mismatch')
-            via_api('M17', 'Port', original_port)
-            via_api('Modules', 'Modules', 'ABCD')
-            require(set(m.expected_modules(m.private(INI))) == set('ABCD'), 'API membership add mismatch')
-            via_api('Modules', 'Modules', 'ABC')
-            require(m.private(INI) == original, 'API membership removal mismatch')
-            ok('Authenticated C++ review/confirm/queue API: port and membership via background supervisor')
-        else:
-            print('[INFO] Phase 3 not run: URF_ACTIVATION_TEST_BINARY not supplied', flush=True)
+        # ---- Phase 3: authenticated C++ review/confirm API of the installed binary ----
+        require(gate_open(), 'Installed activation API not open while enabled')
+        def via_api(section, key, value, expected='ACTIVATED'):
+            stage(section, key, value, queue_it=False)
+            review = api('general_config_activation', action='review')
+            require(review.get('status') == 'ok' and review.get('revision') == m.sha(m.private(INI))
+                    and review.get('draft_revision') == m.sha(m.private(draft)), 'Review mismatch')
+            bad = api('general_config_activation', action='activate', revision=review['revision'],
+                      draft_revision=review['draft_revision'], confirmation='restart')
+            require(bad.get('status') != 'ok' and not queue.exists(), 'Unconfirmed activation queued')
+            n = history_len()
+            good = api('general_config_activation', action='activate', revision=review['revision'],
+                       draft_revision=review['draft_revision'], confirmation='RESTART')
+            require(good.get('status') == 'ok', 'Confirmed activation refused: ' + str(good.get('message', '')))
+            dup = api('general_config_activation', action='activate', revision=review['revision'],
+                      draft_revision=review['draft_revision'], confirmation='RESTART')
+            require(dup.get('status') != 'ok', 'Duplicate activation accepted')
+            wait_background(n, expected)
+            st = api('general_config_activation', action='status')
+            require(st.get('status') == 'ok' and st['history'][-1]['result'] == expected, 'Status history mismatch')
+        target = free_port()
+        via_api('M17', 'Port', str(target))
+        require(m.portof(m.private(INI)) == target, 'API port activation mismatch')
+        via_api('M17', 'Port', original_port)
+        via_api('Modules', 'Modules', 'ABCD')
+        require(set(m.expected_modules(m.private(INI))) == set('ABCD'), 'API membership add mismatch')
+        via_api('Modules', 'Modules', 'ABC')
+        require(m.private(INI) == original, 'API membership removal mismatch')
+        ok('Authenticated C++ review/confirm/queue API: port and membership via background supervisor')
+        rc, text = cli('disable')
+        require(rc == 0 and 'disabled (confirmed by monitor)' in text and not gate_open() and not os.path.lexists(marker),
+                'Operator disable failed: ' + text[-300:])
+        require(json.loads(m.private(policy_path)).get('activation_allowed') is False, 'Policy still armed after disable')
+        ok('Operator disable command disarms; installed C++ API refuses again')
     finally:
         # Restore only this disposable fixture, not an operator installation.
         subprocess.run(['systemctl', 'stop', 'urf-config-supervisor.service'], timeout=120, check=False)
         svc('stop', 'urfd-ng.service')
-        if swapped or BIN.read_bytes() != original_bin:
+        if BIN.read_bytes() != original_bin:
             m.atomic(BIN, original_bin)
             BIN.chmod(0o755)
         m.atomic(INI, original)
@@ -353,7 +364,7 @@ def main():
         svc('start', 'urf-config-supervisor.service')
         m.wait(lambda: runner.cycle(m, INI, STATE).get('healthy'), 120)
     require(BIN.read_bytes() == original_bin, 'Installed binary not restored')
-    ok('Fixture restored: original binary, INI, policy; activation disarmed')
+    ok('Fixture restored: binary unchanged, INI and policy exact, activation disarmed')
 
 
 if __name__ == '__main__':

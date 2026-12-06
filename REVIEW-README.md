@@ -1,3 +1,7 @@
+> **Historical (Phase 11A–11H review notes).** Superseded by `docs/INSTALL-ENHANCED.md`,
+> `docs/MODULE-MANAGEMENT.md`, `docs/SECURITY-REVIEW.md` and `docs/ACCEPTANCE.md`.
+> Statements below about activation being disabled describe earlier snapshots.
+
 # URFD-NG Enhanced — private distribution review (Phase 11B)
 
 **Not installable. Do not run on a production host or publish this snapshot.**

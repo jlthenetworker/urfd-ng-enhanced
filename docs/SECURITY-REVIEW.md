@@ -35,10 +35,16 @@ Engineering review of this snapshot. Not a comprehensive audit or penetration te
 - Running the reflector as an unprivileged user is the main open hardening item.
 
 ## Configuration transactions
-- Restart activation requires three independent opt-ins: the compiled C++ gate
-  (closed in every installer/updater build; a test-only `ACTIVATION_TEST_GATE`
-  build opens it and is asserted never to be used by installer or updater),
-  a root-private marker, and `activation_allowed: true` in the health policy.
+- Restart activation is built in but OFF by default. The C++ request path and
+  the supervisor each require BOTH a root-private marker and
+  `activation_allowed: true` in the root-private health policy (verified: either
+  alone keeps the API closed). Only the root command
+  `urf-config-supervisor activation enable` creates them, after typed
+  confirmation, under both transaction locks, with healthy services and no
+  pending request; it reverts itself unless the monitor confirms.
+  Updates and uninstall refuse while it is enabled.
+- The C++ side re-validates every draft at review/confirm time and refuses if
+  the natively rendered candidate changed since staging.
 - The engine re-renders the candidate independently and refuses to activate
   unless its SHA-256 equals the natively validated `candidate_revision`.
 - All mutating admin commands are serialized by a root-private lock and refused

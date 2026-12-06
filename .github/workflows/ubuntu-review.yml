@@ -66,15 +66,9 @@ jobs:
           sudo sh -c 'sha256sum /usr/local/etc/urfd-ng/urfd.ini > /root/urf-review-ini.sha'
           printf 'UPDATE REVIEW VM\n' | sudo ./update.sh --apply
           sudo sha256sum -c /root/urf-review-ini.sha
-      - name: Build disposable activation test-gate binary (never installed by wizard/updater)
-        run: |
-          cp -r source/reflector "$RUNNER_TEMP/testgate"
-          cp source/config/urfd.mk "$RUNNER_TEMP/testgate/urfd.mk"
-          make -s -C "$RUNNER_TEMP/testgate" -j2 DHT=false CRED_SQLITE=false CRED_MYSQL=false CRED_PGSQL=false ACTIVATION_TEST_GATE=true urfd
-          sudo install -o root -g root -m 0700 "$RUNNER_TEMP/testgate/urfd" /root/urfd-testgate
       - name: Native activation and recovery acceptance
         run: |
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT URF_ACTIVATION_TEST_BINARY=/root/urfd-testgate python3 tests/native_activation_acceptance.py
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 tests/native_activation_acceptance.py
           sudo sha256sum -c /root/urf-review-ini.sha
       - name: Radio protocol smoke and live module permission (loopback)
         run: |

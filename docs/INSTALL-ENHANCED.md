@@ -129,8 +129,9 @@ Then run `sudo ./setup.sh --install` again. Packages are left for you to remove.
   natively: removing M17 from a module refuses new M17 links, restoring it
   accepts them). A reload may interrupt traffic on affected modules.
 * Adding/removing modules and changing the M17 port require a controlled
-  restart. See `docs/MODULE-MANAGEMENT.md` for the beta status of restart
-  activation.
+  restart. Dashboard restart activation is off by default; the operator enables
+  it with `sudo urf-config-supervisor activation enable` (see
+  `docs/MODULE-MANAGEMENT.md`). Updates and uninstall refuse while it is enabled.
 * Direct manual INI edits bypass the transaction lock. Stop
   `urf-config-supervisor` first, back up the INI, and validate with
   `sudo urfd-inicheck -q /usr/local/etc/urfd-ng/urfd.ini` before restarting.

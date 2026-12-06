@@ -63,6 +63,38 @@ class SupervisorTests(unittest.TestCase):
         m.dump(self.path('.activation-request.json'),{'revision':m.sha(self.old),'draft_revision':m.sha(m.private(p))})
         self.cycle();self.assertEqual(m.private(self.ini),self.old);self.assertNotIn('stop',self.calls)
         self.assertEqual(json.loads(m.private(self.path('.activation-history.json')))[-1]['result'],'REJECTED')
+    def cli(self,action,answer=runner.CONFIRM,healthy=True):
+        out=[]
+        def fake_await(state,enabled,timeout=60):return healthy
+        with patch.object(runner,'_await',fake_await),patch.object(runner,'_health',return_value={'healthy':True}),\
+             patch.object(runner.subprocess,'run',return_value=type('R',(),{'returncode':0})()):
+            rc=runner.activation(m,action,self.ini,self.state,confirm=lambda _:answer,out=lambda *a:out.append(' '.join(map(str,a))))
+        return rc,out
+    def armed(self):
+        return self.path('.activation-enabled').exists() and json.loads(m.private(self.state/'health-policy.json'))['activation_allowed'] is True
+    def test_cli_enable_disable(self):
+        self.assertEqual(self.cli('enable')[0],0);self.assertTrue(self.armed())
+        self.assertEqual(m.private(self.path('.activation-enabled')),b'production-v1\n')
+        self.assertEqual(self.cli('status')[0],0)
+        self.assertEqual(self.cli('disable')[0],0);self.assertFalse(self.path('.activation-enabled').exists())
+        self.assertIs(json.loads(m.private(self.state/'health-policy.json'))['activation_allowed'],False)
+    def test_cli_requires_exact_confirmation(self):
+        self.assertEqual(self.cli('enable',answer='yes')[0],1);self.assertFalse(self.path('.activation-enabled').exists())
+    def test_cli_refuses_with_pending_request(self):
+        self.stage()
+        with self.assertRaises(RuntimeError):self.cli('enable')
+        self.assertFalse(self.path('.activation-enabled').exists())
+    def test_cli_refuses_when_lock_held(self):
+        import fcntl
+        fd=os.open(str(self.ini)+'.transaction.lock',os.O_RDWR|os.O_CREAT,0o600)
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX)
+            with self.assertRaises(RuntimeError):self.cli('enable')
+        finally:os.close(fd)
+        self.assertFalse(self.path('.activation-enabled').exists())
+    def test_cli_unconfirmed_enable_reverts(self):
+        with self.assertRaises(RuntimeError):self.cli('enable',healthy=False)
+        self.assertFalse(self.armed());self.assertFalse(self.path('.activation-enabled').exists())
     def test_invalid_marker(self):
         self.arm();m.atomic(self.path('.activation-enabled'),b'bad\n');self.stage();self.assertFalse(self.cycle()['healthy']);self.assertEqual(self.calls,[])
 

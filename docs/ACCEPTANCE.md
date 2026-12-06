@@ -10,7 +10,7 @@ Evidence key: **LXD** = fresh `ubuntu:24.04` system container (unmodified stock
 | Gate | Status | Evidence |
 |---|---|---|
 | C++ compiles with native validator (Ubuntu 24.04) | ✅ | CI run #3 (b5f5a6d); LXD 2026-12-06 (this snapshot) |
-| Regression suite, no skips as root | ✅ 49 tests | LXD 2026-12-06 |
+| Regression suite, no skips as root | ✅ 54 tests | LXD 2026-12-06 |
 | Secret/identifier scan, tree + history | ✅ tree + local history; ⏳ GitHub history | `tests/secret_scan.sh`; CI step added (optional private `URF_FORBIDDEN_REGEX` secret) |
 | Fresh install, services, authenticated monitor, dashboard | ✅ | CI #3; LXD (stock permissions, hardened units) |
 | Update preserves byte-identical INI | ✅ | CI #3; LXD |
@@ -21,7 +21,10 @@ Evidence key: **LXD** = fresh `ubuntu:24.04` system container (unmodified stock
 | Activation: occupied port, injected health failure, interruption + journal recovery | ✅ | LXD (real systemd stop/start) |
 | Activation: concurrent mutation (queued, held lock, stale draft, stale revision) | ✅ | LXD |
 | Activation: background supervisor under its systemd sandbox | ✅ | LXD |
-| Activation: authenticated C++ review → confirm `RESTART` → queue → supervisor | ✅ test-gate build only | LXD; installed build keeps gate closed (verified) |
+| Activation off by default: C++ API closed unarmed, with marker only, with policy only | ✅ | LXD 2026-12-06 harness phase 0; ⏳ CI |
+| Operator `activation enable/disable` (typed confirmation, monitor confirmation, revert) | ✅ | LXD phases 0/3; 5 unit tests (wrong confirmation, pending request, held lock, unconfirmed revert) |
+| Activation: authenticated C++ review → confirm `RESTART` → queue → supervisor, installed binary | ✅ | LXD phase 3 (port + membership) |
+| Update/uninstall refused while activation enabled | ✅ | LXD `native_maintenance_acceptance.py` |
 | Native C++/Python candidate hash agreement | ✅ | Draft records `candidate_revision`; engine refuses mismatch (unit + native) |
 | Bridge/transcoder topology under activation | ❌ not tested | Health policy fails closed unless explicitly configured |
 | HTTPS: automated webroot issuance, redirect, verifying TLS | ✅ local ACME (Pebble) | LXD `tests/native_https_acceptance.sh`; ⏳ real DNS + Let's Encrypt |
@@ -33,7 +36,7 @@ Evidence key: **LXD** = fresh `ubuntu:24.04` system container (unmodified stock
 | YSF poll answered; MMDVM unknown ID refused | ✅ | LXD |
 | Live module permission apply (M17 refused, then restored) | ✅ | LXD, INI byte-identical afterwards |
 | Real radios / hotspots (M17, DMR via openSPOT/MMDVM, YSF) over the internet | ⏳ | Needs VPS + operator radios |
-| Re-run of all of the above on GitHub Actions for the final commit | ⏳ | Needs repository access |
+| GitHub Actions, all three jobs | ✅ run #6 (`c9c0707`, before activation switch); ⏳ run #7 | https://github.com/jlthenetworker/urfd-ng-enhanced/actions/runs/47664987960 |
 | Third-party licensing inventory | ✅ | `THIRD-PARTY-NOTICES.md` (engineering review, not legal advice) |
 | Independent operator install (Phase 11J) | ⏳ | — |
 

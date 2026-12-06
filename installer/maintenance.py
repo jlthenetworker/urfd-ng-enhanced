@@ -61,7 +61,9 @@ def locked():
         if not stat.S_ISREG(s.st_mode) or s.st_uid!=0 or s.st_nlink!=1 or stat.S_IMODE(s.st_mode)!=0o600:raise RuntimeError('Unsafe transaction lock')
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         for suffix in ('.activation-enabled','.activation-request.json','.activation-transaction.json','.general-draft.json'):
-            if os.path.lexists(str(w.DATA/'urfd.ini')+suffix):raise RuntimeError('Activation or saved draft present; refusing maintenance')
+            if os.path.lexists(str(w.DATA/'urfd.ini')+suffix):
+                raise RuntimeError('Restart activation enabled, queued, recovering, or a saved draft exists. '
+                                   'Discard drafts and run: urf-config-supervisor activation disable (re-enable afterwards)')
         yield
     finally:os.close(fd)
 
@@ -136,6 +138,8 @@ def main():
         print('Preview only:',a.action,'— requires an installation created by this review wizard; preserves operator data.');return
     if os.geteuid()!=0 or not Path('/run/systemd/system').is_dir():raise RuntimeError('Root on a disposable Linux VM with systemd required')
     os.umask(0o077)
+    if os.path.lexists(str(w.DATA/'urfd.ini')+'.activation-enabled'):
+        raise RuntimeError('Restart activation is enabled. Run: urf-config-supervisor activation disable (re-enable afterwards)')
     files=verify();baseline()
     if input('Type '+a.action.upper()+' REVIEW VM to continue: ').strip()!=a.action.upper()+' REVIEW VM':print('Cancelled');return
     if a.action=='update':

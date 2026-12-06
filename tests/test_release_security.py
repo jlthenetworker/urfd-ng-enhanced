@@ -28,14 +28,18 @@ class SecurityTests(unittest.TestCase):
         data = generate('URF999', 'http://127.0.0.1:8080/')
         self.assertIs(json.loads(data['health-policy.json'])['activation_allowed'], False)
         source = (ROOT / 'source/reflector/BMConfigManager.cpp').read_text()
-        self.assertIn('const bool distributionActivationReady = false;', source)
-        # The disposable acceptance gate must be opt-in and never reachable from
-        # the installer, updater or default build configuration.
-        gate = source.split('#ifdef URF_ACTIVATION_TEST_GATE', 1)[1].split('#endif', 1)[0]
-        self.assertIn('#else\n    const bool distributionActivationReady = false;', gate)
-        self.assertEqual(source.count('distributionActivationReady = true'), 1)
-        for path in ('installer/wizard.py', 'installer/maintenance.py', 'source/config/urfd.mk', 'setup.sh', 'update.sh'):
-            self.assertNotIn('ACTIVATION_TEST_GATE', (ROOT / path).read_text(), path)
+        # Built in but off by default: the C++ request path needs BOTH the
+        # root-private marker and activation_allowed=true in the root-private policy.
+        gate = source.split('json BMGeneralActivation(', 1)[1].split('const auto action=', 1)[0]
+        self.assertIn('".activation-enabled"', gate)
+        self.assertIn('"/var/lib/urf-config-supervisor/health-policy.json"', gate)
+        self.assertIn('policy["activation_allowed"]!=true', gate)
+        self.assertNotIn('ACTIVATION_TEST_GATE', source + (ROOT / 'source/reflector/Makefile').read_text())
+        self.assertNotIn('.activation-enabled', ''.join(generate('URF999', 'http://127.0.0.1:8080/').values()))
+        for path in ('installer/wizard.py', 'installer/configure.py', 'installer/maintenance.py'):
+            text = (ROOT / path).read_text()
+            self.assertNotIn("b'production-v1", text, path)
+            self.assertNotIn("'activation_allowed':True", text.replace(' ', ''), path)
 
     def test_bridge_requires_explicit_password(self):
         # Source-level contract, not a compiled API test.

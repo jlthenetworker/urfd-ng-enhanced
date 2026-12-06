@@ -17,14 +17,18 @@ update with rollback and data-preserving uninstall.
 - Native C++ stage records the SHA-256 of the validated candidate for every
   restart draft; the supervisor refuses activation unless its independent
   rendering is byte-identical.
-- Test-only `ACTIVATION_TEST_GATE` build option for disposable acceptance;
-  installer/updater never use it (regression-tested).
+- Restart activation (module membership, M17 port from the dashboard) is now
+  built in but OFF by default; the operator enables it per server with
+  `sudo urf-config-supervisor activation enable` (typed confirmation; monitor
+  confirms or it reverts) and disables it with `... activation disable`. The C++
+  request path now requires both the marker and the policy flag, and
+  re-validates every draft's candidate. Update/uninstall refuse while enabled.
 - systemd hardening for `urfd-ng` and the dashboard nginx unit (fresh installs).
 - New acceptance tooling: extended native activation harness (successful port
   change, concurrency, background supervisor, authenticated API), failed-update
   rollback test, HTTPS/WSS/renewal test against a local ACME CA, radio protocol
   smoke test with M17 media relay and live permission check, secret/identifier
-  scanner, LXD runner mirroring CI; CI gains secret scan, test-gate build,
+  scanner, LXD runner mirroring CI; CI gains secret scan,
   protocol smoke, rollback and HTTPS/public-radio jobs, and failure diagnostics.
 - Harness fixes: container-safe disposable guard, full fixture cleanup
   (history file, bytecode), readiness wait after injected interruption.
@@ -32,8 +36,8 @@ update with rollback and data-preserving uninstall.
   management, security review, acceptance matrix.
 
 ## Known limitations
-- Restart activation (module membership, M17 port) is disabled; use the
-  maintenance-window procedure in `docs/MODULE-MANAGEMENT.md`.
+- Restart activation is off until the operator enables it; it is not tested
+  with bridges or a transcoder configured. Disable it before update/uninstall.
 - Services run as root (confined by systemd); unprivileged user pending.
 - No transcoder, bridges, directory registration or IPv6 health support.
 - `update.sh` does not change systemd units and does not verify signatures.
