@@ -1,0 +1,22 @@
+[Unit]
+Description=URFD Universal Digital Voice Reflector
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/urfd /usr/local/etc/urfd/urfd.ini
+Restart=always
+
+# realtime scheduling for steady voice timing
+Nice=-15
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=50
+IOSchedulingClass=realtime
+IOSchedulingPriority=0
+LimitRTPRIO=infinity
+LimitMEMLOCK=infinity
+LimitNICE=-15
+
+[Install]
+WantedBy=multi-user.target

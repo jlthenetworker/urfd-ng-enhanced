@@ -1,0 +1,15 @@
+# Release acceptance checklist
+
+Use disposable environments only. Never aim tests at the existing production reflector. GitHub Actions can cover local regressions and compilation on Ubuntu 24.04; the optional native job additionally exercises install/update/uninstall on its disposable hosted VM. Hosted runner capacity is not representative of a 1 GiB VPS.
+
+- [ ] Exact latest C++ sources compile with the native validator on Ubuntu 24.04.
+- [ ] All 48 local regression tests pass (no skipped root/proxy tests in CI).
+- [ ] Native fresh install, service startup, authenticated monitor, and loopback dashboard pass.
+- [ ] Native update preserves byte-identical INI and succeeds; uninstall preserves private operator data and stops managed services.
+- [ ] Failed native update restores previous software; document manual recovery after power loss.
+- [ ] Automated HTTPS issuance, WSS login, renewal dry-run and reload hook verified against a real DNS hostname.
+- [ ] Public selected radio UDP protocols reachable; internal admin ports private; real M17/DMR/YSF voice and module permission tests.
+- [ ] Native generic supervisor: activate add/remove module, all 26 modules, exact rollback, interrupted recovery, concurrent writes and bridge/transcoder policy. Keep activation off until this passes.
+- [ ] Final secret scan, third-party licensing review, release notes and independent operator install.
+
+Prior evidence: a previous review build passed initial install and manual HTTPS setup on a 1-vCPU/1-GiB Ubuntu 24.04 VPS; production-specific module lifecycle and rollback passed isolated testing. These are not substitutes for testing this exact generalized snapshot.

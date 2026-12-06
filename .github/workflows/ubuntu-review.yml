@@ -1,0 +1,58 @@
+name: Ubuntu review acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      native_install:
+        description: Also test native install, update and uninstall (disposable hosted runner)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential nlohmann-json3-dev libcurl4-gnutls-dev libopus-dev libssl-dev libwebsockets-dev pkg-config python3 iproute2 nginx time
+          sudo systemctl disable --now nginx
+      - name: Regression tests
+        run: |
+          set -o pipefail
+          sudo python3 -m unittest discover -s tests -v 2>&1 | tee /tmp/urf-regression.log
+          ! grep -E 'skipped[= ]|\.\.\. skipped' /tmp/urf-regression.log
+      - name: Native compilation
+        run: make -C source/reflector -j1 DHT=false CRED_SQLITE=false CRED_MYSQL=false CRED_PGSQL=false urfd inicheck
+      - name: JavaScript syntax
+        run: |
+          node --check source/dashboard/js/admin.js
+          node --check source/dashboard/js/dashboard.js
+  native:
+    if: inputs.native_install
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential nlohmann-json3-dev libcurl4-gnutls-dev libopus-dev libssl-dev libwebsockets-dev pkg-config python3 iproute2 nginx time
+          sudo systemctl disable --now nginx
+      - name: Install isolated loopback reflector
+        run: printf 'URF999\nABC\nM17,YSF,MMDVM\nINSTALL ON FRESH VM\n' | sudo ./setup.sh --install
+      - name: Verify native services and update
+        run: |
+          sudo systemctl is-active urfd-ng urf-review-web urf-config-supervisor
+          sudo sh -c 'sha256sum /usr/local/etc/urfd-ng/urfd.ini > /root/urf-review-ini.sha'
+          printf 'UPDATE REVIEW VM\n' | sudo ./update.sh --apply
+          sudo sha256sum -c /root/urf-review-ini.sha
+      - name: Uninstall and preserve operator data
+        run: |
+          printf 'UNINSTALL REVIEW VM\n' | sudo ./uninstall.sh --apply
+          sudo sha256sum -c /root/urf-review-ini.sha
+          ! systemctl is-active --quiet urfd-ng
+          ! systemctl is-active --quiet urf-review-web
+          ! systemctl is-active --quiet urf-config-supervisor

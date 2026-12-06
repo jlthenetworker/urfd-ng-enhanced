@@ -1,0 +1,16 @@
+[Unit]
+Description=URF configuration transaction supervisor
+After=urfd-ng.service
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/urf-config-supervisor
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/urf-config-supervisor /usr/local/etc/urfd-ng
+PrivateTmp=true
+[Install]
+WantedBy=multi-user.target

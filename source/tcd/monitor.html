@@ -1,0 +1,1041 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TCD Monitor</title>
+<script>try { var t = localStorage.getItem('tcd-theme'); if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); } catch (e) {}</script>
+<style>
+/*
+ * tcd monitor, in the look of the URF dashboard: a radio front panel.
+ * Each module is an amber LCD with its level meters; red means trouble, nothing else.
+ * embed_html.sh puts the Saira font in at build time.
+ */
+@font-face {
+  font-family: "Saira";
+  font-style: normal;
+  font-weight: 300 800;
+  font-stretch: 50% 125%;
+  font-display: swap;
+  src: url(data:font/woff2;base64,/*SAIRA_WOFF2*/) format("woff2");
+}
+:root {
+  --panel: #D5D9DA;
+  --panel-raised: #E4E7E7;
+  --panel-sunk: #C7CCCD;
+  --ink: #1D2427;
+  --graphite: #4F575B;
+  --rule: #B1B8BA;
+  --lcd: #E3A23F;
+  --lcd-ink: #2A1905;
+  --lcd-dim: #7A4E12;
+  --lcd-seg: #2a19052e;
+  --bezel: #2B3236;
+  --tx: #C8352B;
+  --ok: #2F7A45;
+  --warn: #9A6200;
+  --font: "Saira", "Bahnschrift", "DIN Alternate", "Arial Narrow", system-ui, sans-serif;
+  --fs-xs: 0.8125rem;
+  --fs-s: 0.9375rem;
+  --fs-m: 1.0625rem;
+  --fs-l: 1.375rem;
+  --fs-xl: 1.75rem;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --panel: #252B2E; --panel-raised: #2F363A; --panel-sunk: #1C2124;
+    --ink: #E2E5E3; --graphite: #A2AAAD; --rule: #3C454A;
+    --bezel: #121618; --tx: #E5493E; --ok: #6DBA82; --warn: #E0A84A;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --panel: #252B2E; --panel-raised: #2F363A; --panel-sunk: #1C2124;
+  --ink: #E2E5E3; --graphite: #A2AAAD; --rule: #3C454A;
+  --bezel: #121618; --tx: #E5493E; --ok: #6DBA82; --warn: #E0A84A;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--panel); color: var(--ink); font-family: var(--font); font-size: var(--fs-m);
+       line-height: 1.45; font-variant-numeric: tabular-nums; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.muted { color: var(--graphite); }
+.wrap { max-width: 76rem; margin: 0 auto; padding-inline: 16px; }
+h1, h2, h3 { font-weight: 650; font-stretch: 82%; margin: 0; line-height: 1.2; }
+h1 { font-size: var(--fs-l); font-stretch: 75%; font-weight: 700; }
+h2 { font-size: var(--fs-l); }
+h3 { font-size: var(--fs-m); }
+
+/* top bar */
+.bar { border-bottom: 1px solid var(--rule); background: var(--panel-raised); }
+.bar .wrap { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem 1.5rem; padding-block: 0.75rem; }
+.bar .sub { font-size: var(--fs-xs); color: var(--graphite); }
+.bar .ver { font-size: var(--fs-xs); color: var(--graphite); }
+.bar .right { margin-left: auto; display: flex; align-items: center; gap: 1rem; font-size: var(--fs-xs); color: var(--graphite); }
+.link-state::before { content: ""; display: inline-block; width: 0.55rem; height: 0.55rem; border-radius: 50%; margin-right: 0.4rem;
+                      background: var(--graphite); vertical-align: 0.05em; }
+.link-state.ok::before { background: var(--ok); }
+.link-state.bad { color: var(--tx); font-weight: 600; }
+.link-state.bad::before { background: var(--tx); }
+.theme-btn { font: inherit; font-size: var(--fs-xs); color: var(--graphite); background: none; border: 1px solid var(--rule);
+             border-radius: 3px; padding: 0.2rem 0.55rem; cursor: pointer; min-width: 4.6rem; }
+.theme-btn:hover { color: var(--ink); border-color: var(--graphite); }
+
+main .wrap { padding-block: 1.5rem 3rem; display: grid; gap: 2.25rem; }
+section > header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0.5rem 1rem;
+                   margin-bottom: 0.75rem; }
+.hint { font-size: var(--fs-xs); color: var(--graphite); margin: 0; }
+
+/* compact view: a key per module, full cards only for the active and the pinned ones */
+.view { display: inline-flex; border: 1px solid var(--rule); border-radius: 3px; overflow: hidden; }
+.view button { font: inherit; font-size: var(--fs-xs); color: var(--graphite); background: none; border: 0; padding: 0.15rem 0.6rem; cursor: pointer; }
+.view button[aria-pressed="true"] { color: var(--panel); background: var(--ink); }
+.keys { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1.25rem; }
+.key { font: inherit; display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 0.1rem 0.55rem; min-width: 7.5rem;
+       padding: 0.4rem 0.6rem; border: 0; border-radius: 8px; background: var(--bezel); color: var(--lcd-dim); cursor: pointer; text-align: left; }
+.key b { grid-row: 1 / 3; font-size: 1.9rem; font-weight: 700; font-stretch: 62%; line-height: 1; }
+.key span { font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.key .kbar { height: 4px; border-radius: 2px; background: #00000030; overflow: hidden; }
+.key .kbar i { display: block; height: 100%; width: 0; background: currentColor; }
+.key.on { background: var(--lcd); color: var(--lcd-ink); }
+.key.pinned { box-shadow: inset 0 0 0 2px var(--lcd); }
+.key.on.pinned { box-shadow: inset 0 0 0 2px var(--lcd-ink); }
+.key.standby, .mod.standby .lcd { opacity: 0.55; }
+
+/* module LCDs */
+.mods { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); gap: 1.25rem; }
+/* the LCD as high as its content: a signal path of two lines under one card does not stretch its neighbour's */
+.mod { display: grid; grid-template-rows: auto 1fr; align-content: start; gap: 0.5rem; min-width: 0; }
+.bezel { background: var(--bezel); border-radius: 12px; padding: 8px; display: grid; }
+.lcd { border-radius: 5px; background: var(--lcd); color: var(--lcd-ink);
+       padding: 0.7rem 1rem 0.8rem; display: grid; grid-template-columns: minmax(0, 1fr) auto;
+       grid-template-areas: "top ch" "codec ch" "meters meters"; gap: 0.2rem 1rem; }
+.lcd-top { grid-area: top; display: flex; align-items: center; gap: 0.55rem; font-size: var(--fs-s); font-weight: 600; min-height: 1.5rem; }
+.ann { background: var(--lcd-ink); color: var(--lcd); font-weight: 750; font-size: var(--fs-xs); line-height: 1; padding: 0.22rem 0.4rem 0.18rem; border-radius: 2px; }
+.ann.gate { background: transparent; color: var(--lcd-ink); box-shadow: inset 0 0 0 1.5px var(--lcd-ink); }
+.lcd-codec { grid-area: codec; margin: 0; font-size: clamp(2.2rem, 6vw, 3.25rem); font-weight: 650; font-stretch: 60%; line-height: 0.95; overflow-wrap: anywhere; }
+.lcd-codec small { display: block; min-height: 1.3em; font-size: var(--fs-xs); font-weight: 500; font-stretch: 90%; line-height: 1.3; margin-top: 0.3rem; color: var(--lcd-dim); }
+.lcd-ch { grid-area: ch; align-self: stretch; display: grid; align-content: center; justify-items: center;
+          border-left: 2px solid #2a190533; padding-left: 1rem; }
+.lcd-ch span { font-size: var(--fs-xs); color: var(--lcd-dim); }
+.lcd-ch b { font-size: clamp(2.8rem, 7vw, 4rem); font-weight: 700; font-stretch: 62%; line-height: 0.85; }
+.lcd.idle .lcd-codec, .lcd.idle .lcd-ch b { color: var(--lcd-dim); }
+
+/* bar graph meters, drawn the way an LCD draws them: segments that are dark or not */
+.meters { grid-area: meters; display: grid; gap: 0.35rem; margin-top: 0.6rem; }
+.meter { display: grid; grid-template-columns: 3.4rem minmax(0, 1fr) 4.2rem; align-items: center; gap: 0.6rem; font-size: var(--fs-xs); }
+.meter > span:first-child { color: var(--lcd-dim); font-weight: 600; }
+.meter .val { text-align: right; font-weight: 650; font-size: var(--fs-s); font-stretch: 80%; }
+.track { position: relative; height: 0.85rem;
+         background: repeating-linear-gradient(90deg, var(--lcd-seg) 0 5px, transparent 5px 7px); }
+.fill { position: absolute; inset: 0 auto 0 0; width: 0;
+        background: repeating-linear-gradient(90deg, var(--lcd-ink) 0 5px, transparent 5px 7px); }
+.peak { position: absolute; top: -2px; bottom: -2px; width: 3px; background: var(--lcd-ink); left: 0; }
+.target { position: absolute; top: -4px; bottom: -4px; width: 0; border-left: 1.5px dashed var(--lcd-ink); opacity: 0.7; }
+.scale { position: relative; height: 0.9rem; margin: 0 4.8rem 0 4rem; font-size: 0.6875rem; color: var(--lcd-dim); }
+.scale span { position: absolute; transform: translateX(-50%); }
+.lcd.idle .fill, .lcd.idle .peak { visibility: hidden; }
+
+.flow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.15rem 0.45rem; font-size: var(--fs-xs); color: var(--graphite); padding-inline: 0.25rem; }
+.flow b { color: var(--ink); font-weight: 600; }
+.flow .arr { color: var(--rule); }
+.flow .pkts { margin-left: auto; }
+
+/* tables */
+table { width: 100%; border-collapse: collapse; font-size: var(--fs-s); }
+th { text-align: left; font-weight: 500; font-size: var(--fs-xs); color: var(--graphite); padding: 0 0.7rem 0.4rem; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+td { padding: 0.5rem 0.7rem; border-bottom: 1px solid var(--rule); vertical-align: baseline; }
+.r { text-align: right; white-space: nowrap; }
+td b { font-weight: 650; font-stretch: 85%; }
+.mod-tag { display: inline-block; min-width: 1.5rem; text-align: center; font-weight: 700; font-stretch: 75%;
+           background: var(--lcd); color: var(--lcd-ink); border-radius: 2px; padding: 0 0.3rem; margin-right: 0.2rem; }
+.state-ok { color: var(--ok); font-weight: 600; }
+.state-use { color: var(--ink); font-weight: 600; }
+.state-bad { color: var(--tx); font-weight: 600; }
+/* counters of the vocoder table: a number with a small label, red when it counts trouble */
+.cnt { white-space: nowrap; display: inline-block; }
+.cnt + .cnt { margin-left: 0.55rem; }
+/* one column per counter (wide) or per two of them (narrow), so the numbers of all rows line up */
+td.slot { width: 1%; text-align: right; white-space: nowrap; padding-left: 0.25rem; padding-right: 0.25rem; }
+td.slot.first { padding-left: 0.7rem; }
+/* wide: the frames and the errors set apart from what stands left of them */
+table:not(.narrow) td.slot.first { padding-left: 1.4rem; }
+.nowrap { white-space: nowrap; }
+/* the one scroll box of the vocoder table, sideways only: overflow-x alone makes
+   overflow-y auto as well, and a vertical scrollbar takes the width of the last column */
+.tbl { overflow-x: auto; overflow-y: hidden; }
+.legend { margin: 0.5rem 0 0; font-size: var(--fs-xs); color: var(--graphite); }
+.cnt .lbl { font-size: var(--fs-xs); color: var(--graphite); margin-left: 0.15rem; }
+.cnt.bad, .cnt.bad .lbl { color: var(--tx); font-weight: 600; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 0.35rem 1.5rem; margin: 0; font-size: var(--fs-s); }
+.kv dt { color: var(--graphite); }
+.kv dd { margin: 0; }
+/* the reflector link in one line above the vocoder table, which takes the whole width */
+.kv.line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.35rem 0.6rem; }
+.kv.line dd + dt { margin-left: 1.4rem; }
+/* a label stays with its value when the line wraps */
+.kv.line > div { display: flex; align-items: baseline; gap: 0.6rem; margin-right: 0.8rem; }
+/* a worker as a small panel like the module keys: its modules and load, a bar of
+   the load, the longest wait; red from 70 % or 20 ms. Many modules (Workers = 1) wrap */
+.workers { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.wk { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.35rem 0.9rem; min-width: 9.5rem; max-width: 100%;
+      box-sizing: border-box; padding: 0.45rem 0.65rem; border-radius: 8px; background: var(--bezel); color: var(--lcd); font-size: var(--fs-s); }
+.wk .wk-mods { display: flex; flex-wrap: wrap; gap: 0.2rem; min-width: 0; }
+.wk .mod-tag { margin: 0; }
+.wk .wk-n { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.wk .wk-n.ms { font-size: var(--fs-xs); opacity: 0.8; }
+.wk .wk-bar { height: 4px; border-radius: 2px; background: #ffffff1c; overflow: hidden; }
+.wk .wk-bar i { display: block; height: 100%; background: var(--lcd); }
+.wk.hot { color: #E5493E; }
+.wk.hot .wk-bar i { background: #E5493E; }
+.wk.hot .wk-n.ms { opacity: 1; }
+.empty { color: var(--graphite); padding-block: 1.25rem; text-align: center; }
+
+/* settings */
+.settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.75rem 3rem; }
+@media (max-width: 760px) { .settings { grid-template-columns: minmax(0, 1fr); } }
+.group { display: grid; gap: 0.15rem; align-content: start; }
+.group h4 { margin: 0.7rem 0 0.1rem; font-size: var(--fs-s); font-weight: 600; }
+.group h3 { margin-bottom: 0.35rem; }
+.group p { margin: 0 0 0.4rem; font-size: var(--fs-xs); color: var(--graphite); }
+.group.codecs { grid-column: 1 / -1; }
+.codec-rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.15rem 3rem; }
+@media (max-width: 760px) { .codec-rows { grid-template-columns: minmax(0, 1fr); } }
+.row { display: grid; grid-template-columns: 10.5rem minmax(0, 1fr) 3.6rem; align-items: center; gap: 0.75rem;
+       font-size: var(--fs-s); min-height: 2rem; }
+.row label { color: var(--graphite); }
+.row output { text-align: right; font-weight: 600; }
+.row input[type=range] { width: 100%; accent-color: var(--ink); }
+.row select { font: inherit; font-size: var(--fs-s); color: var(--ink); background: var(--panel-raised); border: 1px solid var(--rule);
+              border-radius: 3px; padding: 0.2rem 0.4rem; grid-column: 2 / 4; }
+.row .lbl { color: var(--graphite); }
+/* the modules that have the fixed AMBE channels, in their order, and under them the ones on a codec plugin */
+/* the AMBE rows start on the left; the order and its notes stay in the left column and wrap there */
+#pool_row, #devmods_row, #devmods_msg, #ambe_note { grid-column: 1; }
+#devmods_row { align-items: start; }
+#devmods_row .lbl { padding-top: 0.45rem; }
+.order { grid-column: 2 / 4; display: grid; gap: 0.9rem; min-width: 0; padding: 0.2rem 0; }
+.order-line { display: grid; grid-template-columns: minmax(0, 1fr); }
+.order-name { padding-top: 0.55rem; font-size: var(--fs-xs); color: var(--graphite); text-transform: uppercase; letter-spacing: 0.04em; }
+.order-tiles { display: flex; flex-wrap: wrap; gap: 0.5rem; min-height: 1.9rem; align-items: center; }
+.order .hint { margin: 0; }
+/* the AMBE rows while no mode is on the DVSI hardware: they change nothing then */
+.codec-rows .idle { opacity: 0.45; }
+.codec-rows #ambe_note { margin: 0; padding-left: 11.25rem; }
+@media (max-width: 520px) { .codec-rows #ambe_note { padding-left: 0; } }
+/* a note that says nothing takes no room */
+.hint:empty { display: none; }
+/* the order's tiles look like the module keys of the compact view: lit with an AMBE channel, dark on the plugin */
+.tile { display: inline-grid; grid-template-columns: auto 1fr; align-items: center; gap: 0.15rem 0.55rem; width: 7.5rem; height: 3.3rem; box-sizing: border-box;
+        padding: 0.4rem 0.6rem; border-radius: 8px; background: var(--bezel); color: var(--lcd-dim); cursor: grab; }
+.tile.hw { background: var(--lcd); color: var(--lcd-ink); }
+.tile b { grid-row: 1 / 3; font-size: 1.9rem; font-weight: 700; font-stretch: 62%; line-height: 1; }
+.tile .tl { font-size: var(--fs-xs); white-space: nowrap; }
+.tile .take .tl { grid-row: 1 / 3; }
+.tile .ta { display: flex; gap: 0.25rem; }
+.tile .ta button { font: inherit; font-size: var(--fs-m); font-weight: 700; line-height: 1; min-width: 1.7rem; min-height: 1.3rem; padding: 0 0 0.12em;
+                   border: 0; border-radius: 3px; background: var(--lcd-seg); color: inherit; cursor: pointer; }
+.tile .ta button:hover, .tile .ta button:focus-visible { background: #2a190555; }
+.tile .ta button:disabled { visibility: hidden; }
+.tile:not(.hw) { padding: 0; }
+.tile button.take { font: inherit; display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 0.1rem 0.55rem; width: 100%; height: 100%; box-sizing: border-box;
+                    padding: 0.4rem 0.6rem; border: 0; border-radius: 8px; background: none; color: inherit; text-align: left; cursor: pointer; }
+.tile button.take:hover, .tile button.take:focus-visible { color: var(--lcd); }
+.tile button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.row input[type=checkbox] { accent-color: var(--ink); width: 1.05rem; height: 1.05rem; justify-self: start; }
+.save { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--rule); }
+.btn { font: inherit; font-size: var(--fs-s); font-weight: 600; color: var(--panel); background: var(--ink); border: 1px solid var(--ink);
+       border-bottom-width: 2px; border-radius: 3px; padding: 0.35rem 0.9rem; cursor: pointer; }
+.btn:active { transform: translateY(1px); }
+.dev-btn { font: inherit; font-size: var(--fs-xs); color: var(--graphite); background: none; border: 1px solid var(--rule);
+           border-radius: 3px; padding: 0.1rem 0.55rem; cursor: pointer; white-space: nowrap; min-width: 5.6rem; }
+.dev-btn:hover { color: var(--ink); border-color: var(--graphite); }
+.dev-btn[data-out="0"] { color: var(--panel); background: var(--ink); border-color: var(--ink); }
+td.act, th.act { width: 1%; text-align: right; white-space: nowrap; }
+.state-ok, .state-use, .state-bad { white-space: nowrap; }
+tr.grp th { font-size: var(--fs-xs); color: var(--graphite); font-weight: 600; padding-top: 0.9rem; border-bottom: 1px solid var(--rule); }
+tr.grp th { white-space: normal; }
+tr.grp th span { font-weight: 500; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.save-state { font-size: var(--fs-s); }
+
+/* login, with MonitorPassword */
+.login { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; background: var(--panel); padding: 16px; }
+.login-box { display: grid; gap: 0.75rem; width: min(100%, 22rem); padding: 1.5rem; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel-raised); }
+.login-box h2 { margin: 0; }
+.login-box p { margin: 0; font-size: var(--fs-s); color: var(--graphite); }
+.login-box input { font: inherit; padding: 0.45rem 0.6rem; border: 1px solid var(--rule); border-radius: 3px; background: var(--panel); color: var(--ink); }
+.login-msg { min-height: 1.2em; color: var(--tx) !important; }
+
+footer { border-top: 1px solid var(--rule); }
+footer .wrap { padding-block: 1rem; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.6rem 2rem;
+               font-size: var(--fs-xs); color: var(--graphite); }
+.bar .ver a { color: inherit; text-decoration-color: var(--rule); text-underline-offset: 3px; }
+.bar .ver a:hover { color: var(--ink); text-decoration-color: currentColor; }
+footer .gh { display: inline-flex; align-items: center; gap: 0.4rem; color: inherit; text-decoration: none; }
+footer .gh svg { flex: none; opacity: 0.7; }
+footer .gh:hover { color: var(--ink); }
+footer .gh:hover svg { opacity: 1; }
+
+/* the vocoder table's box is narrower than its rows of counters (set by fitTable()) */
+table.narrow td.slot .cnt { display: block; }
+table.narrow td.slot .cnt + .cnt { margin-left: 0; }
+/* fitTable() measures the width the table needs in columns, without wrapping */
+table.measure { width: max-content; }
+table.measure tr.grp { display: none; }
+@media (max-width: 520px) {
+  .bar .ver { display: none; }
+  footer .wrap { flex-direction: column; align-items: flex-start; }
+  .row { grid-template-columns: minmax(0, 1fr) 3.4rem; }
+  .row label { grid-column: 1 / -1; }
+  .row select, .row .order, .row .lbl { grid-column: 1 / -1; }
+  .order-line { grid-template-columns: minmax(0, 1fr); }
+  .meter { grid-template-columns: 2.8rem minmax(0, 1fr) 3.6rem; }
+  .scale { margin: 0 4.2rem 0 3.4rem; }
+  .opt { display: none; }
+  /* a phone upright: no Phase out (on its side it is there), so the vocoder table fits */
+  td.act, th.act { display: none; }
+}
+@media (max-width: 960px) {
+  /* a phone, also on its side, and a tablet with the side column: the vocoder table closer together, so it fits without scrolling */
+  td { padding: 0.45rem 0.3rem; }
+}
+@media (max-width: 400px) {
+  /* the narrowest phones (360 px) */
+  td { padding: 0.45rem 0.15rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn:active { transform: none; }
+}
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="wrap">
+    <h1>TCD</h1>
+    <span class="sub">Transcoder monitor</span>
+    <div class="right">
+      <span class="ver" id="ver"></span>
+      <span class="link-state" id="conn">Connecting</span>
+      <button class="theme-btn" id="theme-btn" type="button" aria-label="Theme: system" title="Theme: system. Click to switch">System</button>
+      <button class="theme-btn" id="logout-btn" type="button" hidden>Log out</button>
+    </div>
+  </div>
+</header>
+
+<div class="login" id="login" hidden>
+  <form class="login-box" id="login-form">
+    <h2>TCD monitor</h2>
+    <p>This monitor is protected by MonitorPassword in tcd.ini, and by MonitorUser when it is set.</p>
+    <input type="text" id="login-user" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="User">
+    <input type="password" id="login-pw" autocomplete="current-password" placeholder="Password" required>
+    <button class="btn" type="submit">Log in</button>
+    <p class="login-msg" id="login-msg" aria-live="polite"></p>
+  </form>
+</div>
+
+<main>
+  <div class="wrap">
+    <section aria-labelledby="h-mods">
+      <header>
+        <h2 id="h-mods">Modules</h2>
+        <p class="hint">Levels in dBFS before and after the AGC; the dashed line is the AGC target
+          <span class="view" role="group" aria-label="View"><button type="button" id="view-cards">Cards</button><button type="button" id="view-compact">Compact</button></span></p>
+      </header>
+      <div class="keys" id="keys" hidden></div>
+      <p class="empty" id="mods-quiet" hidden>No module on the air. Click a module to keep its card open.</p>
+      <div class="mods" id="modules"><p class="empty">Waiting for the first report from tcd</p></div>
+    </section>
+
+    <section aria-labelledby="h-ref">
+      <header><h2 id="h-ref">Reflector</h2></header>
+      <dl class="kv line" id="reflector"><dt>Link</dt><dd class="muted">No report yet</dd></dl>
+    </section>
+
+    <section aria-labelledby="h-wrk" id="workers-box" hidden>
+      <header><h2 id="h-wrk">Workers</h2></header>
+      <div class="workers" id="workers"></div>
+      <p class="legend">Each worker codes its modules, the workers run side by side. Per worker the share of a CPU core it used in the last second and the longest a frame waited. Red from 70 % or 20 ms: more Workers in tcd.ini spread the modules wider, unless a codec plugin without parallel calls holds them up (the log says so at start).</p>
+    </section>
+
+    <section aria-labelledby="h-dev">
+      <header><h2 id="h-dev">Vocoders</h2></header>
+      <div class="tbl"><table>
+        <thead id="devices-head"><tr><th>Vocoder</th><th class="opt">Type</th><th>State</th><th>Channels</th><th class="r opt">Frames</th><th class="r">Errors</th><th class="act"><span class="sr">Action</span></th></tr></thead>
+        <tbody id="devices"><tr><td colspan="7" class="empty">No report yet</td></tr></tbody>
+      </table></div>
+      <p class="legend">Frames: decoded and encoded. Errors: fec = decoded frames with bit errors the FEC corrected; unc = uncorrectable, an AMBE device repeats its last frame; bad = encoded by an AMBE device but failing their FEC (the device gives no AMBE frames, the radios mute the stream); rep / mute = repeated / muted by a codec plugin; lost = answers of an AMBE device lost on the serial line (a receive overrun of its USB adapter), a silent frame went out instead.</p>
+    </section>
+
+    <section aria-labelledby="h-set">
+      <header>
+        <h2 id="h-set">Settings</h2>
+        <p class="hint">Changes apply at once; save them to keep them after a restart</p>
+      </header>
+      <div class="settings">
+        <div class="group codecs" id="codec_group" hidden>
+          <h3>Vocoder</h3>
+          <p>Who codes each mode for the streams that start from now on. With DVSI hardware the AMBE channels come first and a codec plugin takes the rest: fixed, the modules under AMBE have a channel each; pool, a stream takes any free channel. A mode on a plugin leaves the devices out</p>
+          <div class="codec-rows">
+            <div class="row" id="codec_dstar_row"><label for="codec_dstar">D-Star</label><select id="codec_dstar"></select></div>
+            <div class="row" id="codec_dmr_row"><label for="codec_dmr">DMR/YSF DN</label><select id="codec_dmr"></select></div>
+            <div class="row" id="codec_p25_row"><label for="codec_p25">P25/YSF VW</label><select id="codec_p25"></select></div>
+            <div class="row" id="codec_m17_row"><label for="codec_m17">M17</label><select id="codec_m17"></select></div>
+            <div class="row" id="transcode_row" hidden><label for="transcode_direct" title="Between D-Star, DMR/YSF DN and P25/YSF VW, with a codec plugin that can">Direct transcoding</label><select id="transcode_direct"><option value="direct">Transcode from the frames</option><option value="audio">Transcode from the audio</option></select></div>
+            <div class="row" id="pool_row" hidden><label for="device_pool">AMBE channels</label><select id="device_pool"><option value="0">Fixed: one per module, in the order below</option><option value="1">Pool: any module, first come</option></select></div>
+            <div class="row" id="compand_row" hidden><label for="device_compand">AMBE speech</label><select id="device_compand"><option value="0">Linear, 16 bits</option><option value="1">µ-law, 8 bits</option><option value="3">A-law, 8 bits</option></select></div>
+            <div class="row" id="devmods_row" hidden><span class="lbl" id="devmods_lbl">Channels go to</span><div class="order" id="device_modules" role="group" aria-labelledby="devmods_lbl"></div></div>
+            <p class="hint state-bad" id="devmods_msg" aria-live="polite"></p>
+            <p class="hint" id="ambe_note" hidden>The AMBE channels and their order count only when D-Star or DMR/YSF DN is set to DVSI hardware</p>
+          </div>
+        </div>
+        <div class="group">
+          <h3>Output gain</h3>
+          <p>How loud each mode goes out, in dB. DMR also sets NXDN</p>
+          <div class="row"><label for="og_dstar">D-Star</label><input type="range" min="-24" max="10" id="og_dstar"><output id="v_og_dstar" for="og_dstar">0</output></div>
+          <div class="row"><label for="og_dmr">DMR</label><input type="range" min="-36" max="0" id="og_dmr"><output id="v_og_dmr" for="og_dmr">0</output></div>
+          <div class="row"><label for="og_ysf">YSF DN</label><input type="range" min="-36" max="0" id="og_ysf"><output id="v_og_ysf" for="og_ysf">0</output></div>
+          <p class="hint" id="og_ysf_msg" aria-live="polite"></p>
+          <div class="row"><label for="og_imbe">P25/YSF VW</label><input type="range" min="-24" max="10" id="og_imbe"><output id="v_og_imbe" for="og_imbe">0</output></div>
+          <div class="row"><label for="og_m17">M17</label><input type="range" min="-24" max="10" id="og_m17"><output id="v_og_m17" for="og_m17">0</output></div>
+          <div class="row"><label for="og_usrp">USRP and SVX</label><input type="range" min="-24" max="10" id="og_usrp"><output id="v_og_usrp" for="og_usrp">0</output></div>
+        </div>
+        <div class="group">
+          <h3>Encoder</h3>
+          <p>For experts: the part of the output gain applied inside the coded frame (b2) instead of to the audio before coding. Does not change the level</p>
+          <div class="row"><label for="og_dstar_bs">D-Star</label><input type="range" min="-24" max="0" id="og_dstar_bs"><output id="v_og_dstar_bs" for="og_dstar_bs">0</output></div>
+          <div class="row"><label for="og_dmr_bs">DMR/YSF DN</label><input type="range" min="-24" max="0" id="og_dmr_bs"><output id="v_og_dmr_bs" for="og_dmr_bs">-6</output></div>
+        </div>
+        <div class="group">
+          <h3>DVSI hardware gain</h3>
+          <p>In dB: a codec plugin at once, a mixed DV3003 too; another AMBE device about 2 s after the last change, once its streams are done (it is opened again)</p>
+          <div class="row"><label for="g_dstar_in">D-Star in</label><input type="range" min="-24" max="24" id="g_dstar_in"><output id="v_dstar_in" for="g_dstar_in">0</output></div>
+          <div class="row"><label for="g_dstar_out">D-Star out</label><input type="range" min="-24" max="24" id="g_dstar_out"><output id="v_dstar_out" for="g_dstar_out">0</output></div>
+          <div class="row"><label for="g_dmr_in">DMR/YSF DN in</label><input type="range" min="-24" max="24" id="g_dmr_in"><output id="v_dmr_in" for="g_dmr_in">0</output></div>
+          <div class="row"><label for="g_dmr_out">DMR/YSF DN out</label><input type="range" min="-24" max="24" id="g_dmr_out"><output id="v_dmr_out" for="g_dmr_out">0</output></div>
+        </div>
+        <div class="group">
+          <h3>AGC</h3>
+          <div class="row"><label for="agc_en">On</label><input type="checkbox" id="agc_en"></div>
+          <div class="row"><label for="agc_target">Target in dBFS</label><input type="range" min="-40" max="0" id="agc_target"><output id="v_agc_target" for="agc_target">-16</output></div>
+          <div class="row"><label for="agc_attack">Attack in ms</label><input type="range" min="5" max="200" id="agc_attack"><output id="v_agc_attack" for="agc_attack">50</output></div>
+          <div class="row"><label for="agc_release">Release in ms</label><input type="range" min="50" max="2000" id="agc_release"><output id="v_agc_release" for="agc_release">500</output></div>
+          <div class="row"><label for="agc_maxgain_down">Max cut in dB</label><input type="range" min="1" max="40" id="agc_maxgain_down"><output id="v_agc_maxgain_down" for="agc_maxgain_down">24</output></div>
+        </div>
+        <div class="group">
+          <h3>AGC for digital sources</h3>
+          <p>D-Star, DMR, YSF and NXDN, M17, P25</p>
+          <div class="row"><label for="agc_digital_noisegate">Noise gate in dBFS</label><input type="range" min="-70" max="-20" id="agc_digital_noisegate"><output id="v_agc_digital_noisegate" for="agc_digital_noisegate">-55</output></div>
+          <div class="row"><label for="agc_digital_maxgain_up">Max boost in dB</label><input type="range" min="0" max="40" id="agc_digital_maxgain_up"><output id="v_agc_digital_maxgain_up" for="agc_digital_maxgain_up">30</output></div>
+          <div class="row"><label for="agc_digital_gatefloor">Gate floor in dB</label><input type="range" min="-40" max="0" id="agc_digital_gatefloor"><output id="v_agc_digital_gatefloor" for="agc_digital_gatefloor">0</output></div>
+          <h3 style="margin-top:0.9rem">AGC for analog sources</h3>
+          <p>SvxLink and USRP; noise suppression 0 = off</p>
+          <div class="row"><label for="agc_analog_noisegate">Noise gate in dBFS</label><input type="range" min="-70" max="-20" id="agc_analog_noisegate"><output id="v_agc_analog_noisegate" for="agc_analog_noisegate">-40</output></div>
+          <div class="row"><label for="agc_analog_maxgain_up">Max boost in dB</label><input type="range" min="0" max="40" id="agc_analog_maxgain_up"><output id="v_agc_analog_maxgain_up" for="agc_analog_maxgain_up">12</output></div>
+          <div class="row"><label for="agc_analog_gatefloor">Gate floor in dB</label><input type="range" min="-40" max="0" id="agc_analog_gatefloor"><output id="v_agc_analog_gatefloor" for="agc_analog_gatefloor">0</output></div>
+          <div class="row"><label for="agc_analog_noisesuppress">Noise suppression in dB</label><input type="range" min="-40" max="0" id="agc_analog_noisesuppress"><output id="v_agc_analog_noisesuppress" for="agc_analog_noisesuppress">-10</output></div>
+        </div>
+        <div class="group">
+          <h3>Same mode</h3>
+          <p>A source's frames passed on in its own mode, DMR to YSF DN and P25 to YSF VW as well. In the bitstream: the AGC and the output gain in the frame (AMBE and IMBE b2, the Codec2 energy); USRP and SVX get the audio after noise suppression and AGC</p>
+          <div class="row"><label for="same_dmr">DMR/YSF DN</label><select id="same_dmr"><option value="off">Pass on unchanged</option><option value="on">AGC in the bitstream</option></select></div>
+          <div class="row"><label for="same_dstar">D-Star</label><select id="same_dstar"><option value="off">Pass on unchanged</option><option value="on">AGC in the bitstream</option></select></div>
+          <div class="row"><label for="same_p25">P25/YSF VW</label><select id="same_p25"><option value="off">Pass on unchanged</option><option value="on">AGC in the bitstream</option></select></div>
+          <div class="row"><label for="same_m17">M17</label><select id="same_m17"><option value="off">Pass on unchanged</option><option value="on">AGC in the bitstream</option></select></div>
+          <div class="row"><label for="same_usrp">USRP and SVX</label><select id="same_usrp"><option value="off">Pass on unchanged</option><option value="on">Processed: noise suppression, AGC</option></select></div>
+        </div>
+      </div>
+      <div class="save">
+        <button class="btn" id="btn_save" type="button">Save to tcd.ini</button>
+        <span class="save-state" id="save_status" role="status"></span>
+      </div>
+    </section>
+  </div>
+</main>
+<footer><div class="wrap">
+  <span>tcd, the hybrid transcoder of urfd-ng</span>
+  <a class="gh" id="source-link" href="https://github.com/jcmerg/urfd-ng" target="_blank" rel="noopener"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span id="source-text">urfd-ng on GitHub</span></a>
+</div></footer>
+
+<script>
+var ws, data = null, configLoaded = false, cards = {};
+// the tcd version this page came with: a tab left open reconnects to a new tcd
+// with the old page, so a new version loads the page again (once per version,
+// in case something in between still hands out the old one)
+var pageVersion = null;
+// the urfd-ng release this tcd came with (embed_html.sh puts the version of the
+// checkout in, from reflector/Version.h), or the repository without it
+var REPO_URL = 'https://github.com/jcmerg/urfd-ng';
+var URFD_VERSION = '/*URFD_VERSION*/';
+var RELEASE_URL = URFD_VERSION ? REPO_URL + '/releases/tag/v' + encodeURIComponent(URFD_VERSION) : REPO_URL;
+// the link of tcd's version leads to the urfd-ng release, its tooltip says so
+var RELEASE_TITLE = URFD_VERSION ? 'urfd-ng ' + URFD_VERSION + ' release on GitHub' : 'urfd-ng on GitHub';
+var $ = function (id) { return document.getElementById(id); };
+$('source-link').href = RELEASE_URL;
+$('source-text').textContent = 'urfd-ng' + (URFD_VERSION ? ' ' + URFD_VERSION : '') + ' on GitHub';
+
+function esc(v) { return String(v).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+// numbers as the browser's language writes them: 134.853 and -12,3 in German,
+// 134,853 and -12.3 in English
+var numFmt = function (o) { try { return new Intl.NumberFormat(undefined, o); } catch (e) { return null; } };
+var fmtInt = numFmt({ maximumFractionDigits: 0 });
+var fmtDec1 = numFmt({ minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false });
+var fmtDec2 = numFmt({ minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function db(v) { return v > -99 ? (fmtDec1 ? fmtDec1.format(v) : v.toFixed(1)) : '-∞'; }
+// a count with its thousands grouped (134.853 / 134,853), every counter of the page
+function thousands(n) { return fmtInt ? fmtInt.format(n || 0) : String(n || 0); }
+function signed(v) { return (v >= 0 ? '+' : '−') + (fmtDec1 ? fmtDec1.format(Math.abs(v)) : Math.abs(v).toFixed(1)); }
+function ago(s) { return s < 120 ? Math.round(s) + ' s ago' : s < 7200 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago'; }
+
+// theme: system, light, dark
+var modes = ['system', 'light', 'dark'], mode = 'system';
+try { mode = localStorage.getItem('tcd-theme') || 'system'; } catch (e) {}
+function applyTheme() {
+  if (mode === 'system') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.setAttribute('data-theme', mode);
+  var b = $('theme-btn');
+  b.textContent = mode.charAt(0).toUpperCase() + mode.slice(1);
+  b.setAttribute('aria-label', 'Theme: ' + mode);
+  b.title = 'Theme: ' + mode + '. Click to switch';
+}
+$('theme-btn').addEventListener('click', function () {
+  mode = modes[(modes.indexOf(mode) + 1) % modes.length];
+  try { localStorage.setItem('tcd-theme', mode); } catch (e) {}
+  applyTheme();
+});
+applyTheme();
+
+function connect() {
+  // relative to the page, so it works behind a reverse proxy under a path (/tcd/)
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + location.pathname.replace(/[^\/]*$/, '') + 'ws');
+  // a new connection may be a restarted tcd with other devices (sticks plugged in
+  // since): its first stats set up the settings again, not only those of the first one
+  ws.onopen = function () { $('conn').className = 'link-state ok'; $('conn').textContent = 'Live'; configLoaded = false; };
+  ws.onclose = function () {
+    $('conn').className = 'link-state bad'; $('conn').textContent = 'No connection to tcd, retrying';
+    // a refused WebSocket may mean the session is gone: ask before trying again
+    setTimeout(function () { checkAuth().then(function (ok) { if (ok) connect(); }).catch(function () { connect(); }); }, 2000);
+  };
+  ws.onerror = function () { ws.close(); };
+  ws.onmessage = function (e) {
+    // tcd sends the next stats once this one is taken (a frozen tab takes none)
+    if (ws.readyState === 1) ws.send('a');
+    data = JSON.parse(e.data);
+    if (data.version && pageVersion && data.version !== pageVersion) {
+      var reloaded = null;
+      try { reloaded = sessionStorage.getItem('tcd-reloaded-for'); sessionStorage.setItem('tcd-reloaded-for', data.version); } catch (err) {}
+      if (reloaded !== data.version) { ws.onclose = null; ws.close(); location.reload(); return; }
+    }
+    if (data.version) { pageVersion = pageVersion || data.version; $('ver').innerHTML = '<a href="' + esc(RELEASE_URL) + '" target="_blank" rel="noopener" title="' + esc(RELEASE_TITLE) + '">tcd ' + esc(data.version) + '</a>'; }
+    if (!configLoaded) {
+      loadConfig(data.config);
+      loadCodecs(data.codecs);
+      // hidden, not removed: a restarted tcd may have it again
+      $('transcode_row').hidden = !data.transcode_available;
+      configLoaded = true;
+    }
+    render();
+  };
+}
+
+// -60 dBFS is the left end of a meter, 0 dBFS the right end
+// the vocoders' codecs by tcd's keys, named by the modes that use them
+var CODECS = { dstar: 'D-Star', dmr: 'DMR/YSF DN', p25: 'P25/YSF VW', m17: 'M17', mixed: 'D-Star + DMR/YSF DN' };
+function codecName(k) { return CODECS[k] || k; }
+// a stream's codec as the stats name it, by the same names
+function sourceName(c) { return c === 'DMR/YSF' ? 'DMR/YSF DN' : c.indexOf('P25') >= 0 ? 'P25/YSF VW' : c; }
+// the stats' list of directly coded targets (tcd's names) in the monitor's names
+function directNames(d) { return d.split(', ').map(function (n) { return n === 'DMR/YSF/NXDN' ? 'DMR/YSF DN' : n === 'P25' ? 'P25/YSF VW' : n; }).join(', '); }
+function pos(v) { return Math.max(0, Math.min(100, (v + 60) / 60 * 100)); }
+
+// what a module turns its input into
+// the codecs a stream of `codec` is transcoded into; those in `direct` (the
+// stats' list) are coded from the stream's frames themselves, not from its audio
+function targets(codec, direct) {
+  var c = codec.toLowerCase(), out = [];
+  var d = (direct || '').split(', ').filter(Boolean);
+  var mark = function (name, shown) { return (shown || name) + (d.indexOf(name) >= 0 ? ' (direct)' : ''); };
+  if (c.indexOf('star') < 0) out.push(mark('D-Star'));
+  if (c.indexOf('dmr') < 0) out.push(mark('DMR/YSF/NXDN', 'DMR/YSF DN'));
+  if (c.indexOf('codec2') < 0) out.push('M17');
+  if (c.indexOf('p25') < 0) out.push(mark('P25', 'P25/YSF VW'));
+  if (c !== 'usrp') out.push('USRP');
+  if (c !== 'svx') out.push('SVX');
+  return out;
+}
+
+function makeCard(mod) {
+  var el = document.createElement('article');
+  el.className = 'mod';
+  el.setAttribute('aria-label', 'Module ' + mod);
+  el.innerHTML =
+    '<div class="bezel"><div class="lcd idle">' +
+      '<div class="lcd-top"><span class="ann" data-k="ann"></span><span data-k="state"></span></div>' +
+      '<p class="lcd-codec"><span data-k="codec"></span><small data-k="to"></small></p>' +
+      '<div class="lcd-ch"><span>Module</span><b>' + esc(mod) + '</b></div>' +
+      '<div class="meters">' +
+        '<div class="meter"><span>Before</span><div class="track"><i class="fill" data-k="fin"></i><i class="peak" data-k="pin"></i></div><span class="val" data-k="vin"></span></div>' +
+        '<div class="meter"><span>After</span><div class="track"><i class="fill" data-k="fout"></i><i class="peak" data-k="pout"></i><i class="target" data-k="tgt"></i></div><span class="val" data-k="vout"></span></div>' +
+        '<div class="scale" aria-hidden="true"><span style="left:0%">−60</span><span style="left:33.3%">−40</span><span style="left:66.7%">−20</span><span style="left:83.3%">−10</span><span style="left:100%">0</span></div>' +
+      '</div>' +
+    '</div></div>' +
+    '<div class="flow" data-k="flow"></div>';
+  var parts = {};
+  el.querySelectorAll('[data-k]').forEach(function (n) { parts[n.dataset.k] = n; });
+  parts.lcd = el.querySelector('.lcd');
+  return { el: el, p: parts };
+}
+
+// the view: Cards (every module as a card) or Compact (a key per module, cards for
+// the active and the pinned ones); tcd keeps it (MonitorView in tcd.ini, Save), so
+// every browser shows the same; auto = Compact from five modules on. The pinned
+// modules stay in this browser.
+var pinned = {};
+try { pinned = JSON.parse(localStorage.getItem('tcd-pinned') || '{}') || {}; } catch (e) {}
+function compactView() {
+  var v = data && data.config ? data.config.monitor_view : 0;
+  return v === 2 || (v !== 1 && Object.keys(cards).length > 4);
+}
+function setView(v) {
+  if (data && data.config) data.config.monitor_view = v === 'compact' ? 2 : 1;
+  post('api/view', { view: v });
+  render();
+}
+$('view-cards').addEventListener('click', function () { setView('cards'); });
+$('view-compact').addEventListener('click', function () { setView('compact'); });
+var keys = {};
+function makeKey(mod) {
+  var k = document.createElement('button');
+  k.type = 'button';
+  k.className = 'key';
+  k.innerHTML = '<b>' + esc(mod) + '</b><span>idle</span><span class="kbar"><i></i></span>';
+  k.addEventListener('click', function () {
+    if (pinned[mod]) delete pinned[mod]; else pinned[mod] = 1;
+    try { localStorage.setItem('tcd-pinned', JSON.stringify(pinned)); } catch (e) {}
+    render();
+  });
+  return { el: k, label: k.querySelector('span'), bar: k.querySelector('.kbar i') };
+}
+
+function render() {
+  if (!data) return;
+  var cfg = data.config, mods = Object.keys(data.modules).sort();
+  var box = $('modules');
+  if (mods.join() !== Object.keys(cards).sort().join()) {
+    box.innerHTML = ''; cards = {}; keys = {}; $('keys').innerHTML = '';
+    mods.forEach(function (m) {
+      cards[m] = makeCard(m); box.appendChild(cards[m].el);
+      keys[m] = makeKey(m); $('keys').appendChild(keys[m].el);
+    });
+    if (!mods.length) box.innerHTML = '<p class="empty">tcd reports no transcoded modules. Check Modules in tcd.ini and [Transcoder] in urfd.ini.</p>';
+  }
+  var compact = compactView(), shown = 0;
+  $('keys').hidden = !compact || !mods.length;
+  $('view-cards').setAttribute('aria-pressed', String(!compact));
+  $('view-compact').setAttribute('aria-pressed', String(compact));
+  mods.forEach(function (mod) {
+    var m = data.modules[mod], p = cards[mod].p, k = keys[mod];
+    var active = m.codec_in !== 'none' && m.idle < 2;
+    k.el.classList.toggle('on', active);
+    k.el.classList.toggle('pinned', !!pinned[mod]);
+    k.el.title = 'Module ' + mod + (pinned[mod] ? ': card kept open, click to release' : ': click to keep its card open');
+    // a standby module (StandbyModules) without a link: another tcd has it
+    var waiting = m.standby && !m.linked;
+    k.el.classList.toggle('standby', waiting);
+    cards[mod].el.classList.toggle('standby', waiting);
+    k.label.textContent = active ? sourceName(m.codec_in) : waiting ? 'standby' : m.standby ? 'taken over' : 'idle';
+    k.bar.style.width = (active ? pos(m.rms_out) : 0) + '%';
+    cards[mod].el.hidden = compact && !active && !pinned[mod];
+    if (!cards[mod].el.hidden) shown++;
+    p.lcd.classList.toggle('idle', !active);
+    if (active) {
+      p.ann.hidden = false;
+      p.ann.textContent = (cfg.agc_enabled && m.agc_gate) ? 'GATE' : 'IN';
+      p.ann.className = 'ann' + ((cfg.agc_enabled && m.agc_gate) ? ' gate' : '');
+      p.state.textContent = cfg.agc_enabled ? (m.agc_gate ? 'Noise gate closed' : 'AGC ' + signed(m.agc_gain) + ' dB') : 'AGC off';
+      p.codec.textContent = sourceName(m.codec_in);
+      p.to.textContent = 'to ' + targets(m.codec_in, m.direct).join(', ');
+    } else {
+      p.ann.hidden = true;
+      p.state.textContent = m.last_codec === 'none' ? 'No stream since tcd started' : 'Last stream ' + sourceName(m.last_codec) + ', ' + ago(m.idle);
+      p.codec.textContent = waiting ? 'Standby' : 'Idle';
+      p.to.textContent = waiting ? 'Another transcoder has this module' : m.standby ? 'Standby, taken over: waiting for a stream' : 'Waiting for a stream';
+    }
+    p.fin.style.width = pos(m.rms_in) + '%';
+    p.pin.style.left = 'calc(' + pos(m.peak_in) + '% - 1.5px)';
+    p.vin.textContent = db(m.rms_in);
+    p.fout.style.width = pos(m.rms_out) + '%';
+    p.pout.style.left = 'calc(' + pos(m.peak_out) + '% - 1.5px)';
+    p.vout.textContent = db(m.rms_out);
+    p.tgt.hidden = !cfg.agc_enabled;
+    p.tgt.style.left = pos(cfg.agc_target) + '%';
+
+    // the signal path as text: source, input gain, AGC, packets
+    var cl = m.codec_in.toLowerCase(), gainIn = 0;
+    if (cl.indexOf('star') >= 0) gainIn = cfg.gain_dstar_in;
+    else if (cl.indexOf('dmr') >= 0) gainIn = cfg.gain_dmr_in;
+    var flow = active
+      ? '<b>' + esc(sourceName(m.codec_in)) + '</b>' + (gainIn ? '<span class="arr">→</span>DVSI ' + (gainIn > 0 ? '+' : '') + gainIn + ' dB' : '') +
+        '<span class="arr">→</span>PCM ' + db(m.rms_in) +
+        '<span class="arr">→</span>' + (cfg.agc_enabled ? (m.agc_gate ? 'gate' : 'AGC ' + signed(m.agc_gain) + ' dB') : 'no AGC') +
+        '<span class="arr">→</span>PCM ' + db(m.rms_out) +
+        (m.direct ? ' <span class="arr">|</span> <b>' + esc(sourceName(m.codec_in)) + '</b><span class="arr">→</span>frames ' +
+          (cfg.agc_enabled ? 'AGC ' + signed(m.agc_gain) + ' dB' : 'no AGC') + ' + output gains<span class="arr">→</span>' + esc(directNames(m.direct)) : '')
+      : '<span>No signal path while idle</span>';
+    p.flow.innerHTML = flow + '<span class="pkts">' + thousands(m.pkts_in) + ' in, ' + thousands(m.pkts_out) + ' out</span>';
+  });
+  $('mods-quiet').hidden = !compact || shown > 0 || !mods.length;
+
+  // vocoders: DVSI devices and the codecs of codec plugins
+  // hardware: the AMBE devices and their channels; software: codec plugins and tcd's own vocoders
+  var rows = '';
+  var hw = data.hw_channels || {};
+  // a counter with its label; bad: red when it is not zero
+  // the exact count with its thousands grouped (102.345 / 102,345), so a
+  // running counter moves with every frame; a rounded one (102k) stood still for
+  // 20 s of audio and looked stuck. From 100M (23 days of one stream) in
+  // millions, the exact count in the tooltip; a table too wide for a column per
+  // counter falls back to the narrow layout (fitTable)
+  var short = function (n) { return n < 100000000 ? thousands(n) : (fmtDec2 ? fmtDec2.format(n / 1000000) : (n / 1000000).toFixed(2)) + 'M'; };
+  var cnt = function (n, lbl, bad) { n = n || 0; return '<span class="cnt' + (bad && n > 0 ? ' bad' : '') + '"' + (n >= 100000000 ? ' title="' + thousands(n) + ' ' + lbl + '"' : '') + '>' + short(n) + '<span class="lbl">' + lbl + '</span></span>'; };
+  // wide: each counter in a column of its own (the table lines them up), as
+  // many as the row with the most has; narrow: two counters one below the
+  // other per column, frames: dec and enc on the right as in every row, direct
+  // and re-enc to their left; errors: fec unc over bad lost (a plugin's rep
+  // under unc, both repeat, and its mute under bad, the radios mute)
+  var wide = tableWide;
+  $('devices').parentNode.classList.toggle('narrow', !wide);
+  var swFrames = function (x) { return [[x.decodes, 'dec'], [x.encodes, 'enc']].concat(x.transcodes ? [[x.transcodes, 'direct']] : []); };
+  var nFrames = 2, nErrors = data.devices.length ? 4 : 3;
+  (data.swvocoders || []).forEach(function (x) { nFrames = Math.max(nFrames, swFrames(x).length); });
+  var cols = function (n) { return wide ? n : n > 2 ? 2 : 1; };
+  var group = function (list, n, frames) {
+    var c = [];
+    for (var i = 0; i < n; i++) c.push(i < list.length ? [list[i]] : []);
+    if (!wide && n > 2)
+      c = frames ? [c.slice(2).reduce(function (a, b) { return a.concat(b); }, []), c[0].concat(c[1])] : [c[0].concat(c[2]), c[1].concat(c[3] || [])];
+    else if (!wide)
+      c = [c[0].concat(c[1])];
+    return c.map(function (col, i) {
+      return '<td class="slot' + (i ? '' : ' first') + (frames ? ' opt' : '') + '">' + col.map(function (x) { return cnt(x[0], x[1], x[2]); }).join('') + '</td>';
+    }).join('');
+  };
+  var ncol = 5 + cols(nFrames) + cols(nErrors);
+  var head = '<tr><th>Vocoder</th><th class="opt">Type</th><th>State</th><th>Channels</th>' +
+    '<th class="r opt" colspan="' + cols(nFrames) + '">Frames</th><th class="r" colspan="' + cols(nErrors) + '">Errors</th>' +
+    '<th class="act"><span class="sr">Action</span></th></tr>';
+  if (head !== lastDeviceHead) { $('devices-head').innerHTML = head; lastDeviceHead = head; }
+  // in use, not free: with fixed channels a free one belongs to its module
+  var use = function (c) { return c ? c.busy + ' of ' + c.total + ' in use' : '-'; };
+  if (data.devices.length)
+    rows += '<tr class="grp"><th colspan="' + ncol + '">Hardware <span>- AMBE channels: D-Star ' + use(hw.dstar) + ', DMR/YSF DN ' + use(hw.dmr) +
+      (data.config.device_pool ? ' (pool: any module)' : ' (fixed: one per module, in the order ' + esc(data.config.device_modules || '') + ')') + '</span></th></tr>';
+  data.devices.forEach(function (d, i) {
+    var used = d.channels ? d.channels.filter(function (c) { return c.module; }).map(function (c) { return c.module; }) : [];
+    var total = d.type === 'DV3003' ? 3 : 1;
+    var state = d.phase === 2 ? '<span class="muted" title="closed; it can be unplugged">phased out</span>' :
+      d.phase === 1 ? '<span class="state-use">phasing out</span>' :
+      !d.online ? '<span class="state-bad">offline</span>' : used.length ? '<span class="state-use">in use</span>' : '<span class="state-ok">ready</span>';
+    // phase out: no new streams, closed when its streams are done; a codec plugin takes over
+    var act = d.can_out ? '<button type="button" class="dev-btn" data-dev="' + i + '" data-out="' + (d.want_out ? 0 : 1) + '" title="' +
+      (d.want_out ? 'Open the device again for new streams' : 'No new streams; closed when the ones on it are done, then it can be unplugged') + '">' +
+      (d.want_out ? 'Take back' : 'Phase out') + '</button>' : '';
+    rows += '<tr><td><b>' + esc(d.serial) + '</b></td><td class="opt">' + esc(d.type) + (d.role ? ' <span class="muted">' + esc(codecName(d.role)) + '</span>' : '') + '</td>' +
+      '<td>' + state + '</td><td class="nowrap">' + used.map(function (u) { return '<span class="mod-tag">' + esc(u) + '</span>'; }).join('') +
+      '<span class="muted" title="' + (d.buf_depth || 0) + ' frame' + (d.buf_depth === 1 ? '' : 's') + ' on the device, not answered yet">' + used.length + ' of ' + total + '</span></td>' +
+      // its frames, and how they came out by their FEC (AmbeFrameCheck.h)
+      group([[d.decodes, 'dec'], [d.encodes, 'enc']], nFrames, true) +
+      group([[d.error_frames, 'fec', true], [d.uncorrectable, 'unc', true], [d.bad_out, 'bad', true], [d.errors, 'lost', true]], nErrors, false) +
+      '<td class="act">' + act + '</td></tr>';
+  });
+  var swStreams = (data.swvocoders || []).reduce(function (n, x) { return n + (x.builtin ? 0 : x.cached_streams); }, 0);
+  if ((data.swvocoders || []).length)
+    rows += '<tr class="grp"><th colspan="' + ncol + '">Software <span>- codec plugins and built-in vocoders, as many streams as the CPU takes; on codec plugins now: ' + swStreams + '</span></th></tr>';
+  (data.swvocoders || []).forEach(function (x) {
+    var act = x.active_module && x.active_module.length > 0;
+    var frames = swFrames(x);
+    rows += '<tr><td><b>' + esc(x.name) + '</b></td><td class="opt">' + (x.builtin ? 'Built in' : 'Plugin') + ' <span class="muted">' + esc(codecName(x.codec)) + '</span></td>' +
+      '<td>' + (act ? '<span class="state-use">in use</span>' : '<span class="state-ok">ready</span>') + '</td>' +
+      '<td class="nowrap">' + (act ? '<span class="mod-tag">' + esc(x.active_module) + '</span>' : '') +
+      '<span class="muted">' + (x.builtin ? 'every module' : x.cached_streams + ' stream' + (x.cached_streams === 1 ? '' : 's')) + '</span></td>' +
+      group(frames, nFrames, true) +
+      // how the decoded frames came out (plugins of codec API 3 report it)
+      group([[x.error_frames, 'fec', true], [x.repeats, 'rep', true], [x.mutes, 'mute', true]], nErrors, false) +
+      '<td class="act"></td></tr>';
+  });
+  // only when it changed: a rebuilt row swallows a click on its button
+  rows = rows || '<tr><td colspan="' + ncol + '" class="empty">No vocoder found. Check the DeviceSerial lines in tcd.ini.</td></tr>';
+  if (rows !== lastDeviceRows) { $('devices').innerHTML = rows; lastDeviceRows = rows; fitTable(); }
+  // the pool switch follows tcd (another browser, a refused request), not while it is used
+  if (document.activeElement !== $('device_pool')) $('device_pool').value = String(data.config.device_pool || 0);
+  // the order of the fixed channels: only with them, and with more than one module
+  $('devmods_row').hidden = !data.pool_available || !!data.config.device_pool || (data.config.device_modules || '').length < 2;
+  // as many tiles marked as the larger of the two kinds of channels has
+  var hwc = data.hw_channels || {}, hwn = Math.max((hwc.dstar || {}).total || 0, (hwc.dmr || {}).total || 0);
+  $('device_modules').dataset.n = hwn;
+  devmodsRender(data.config.device_modules || '', hwn);
+  if (document.activeElement !== $('device_compand')) $('device_compand').value = String(data.config.device_compand || 0);
+  // Transcode as well: another browser or the API may have switched it
+  if (document.activeElement !== $('transcode_direct')) $('transcode_direct').value = data.config.transcode_direct === false ? 'audio' : 'direct';
+
+  // the module workers: modules, load and the longest wait in the last second
+  var ws = data.workers || [];
+  $('workers-box').hidden = !ws.length;
+  var wrk = ws.map(function (w) {
+    var hot = w.busy >= 70 || w.wait_ms >= 20;
+    return '<div class="wk' + (hot ? ' hot' : '') + '" title="Modules ' + esc(w.modules) + ': ' + Math.round(w.busy) + ' % of a CPU core, a frame waited up to ' + w.wait_ms.toFixed(1) + ' ms">' +
+      '<span class="wk-mods">' + w.modules.split('').map(function (m) { return '<span class="mod-tag">' + esc(m) + '</span>'; }).join('') + '</span>' +
+      '<span class="wk-n">' + Math.round(w.busy) + ' %</span>' +
+      '<span class="wk-bar"><i style="width:' + Math.max(0, Math.min(100, w.busy)).toFixed(0) + '%"></i></span>' +
+      '<span class="wk-n ms">' + w.wait_ms.toFixed(1) + ' ms</span></div>';
+  }).join('');
+  if (wrk !== lastWorkers) { $('workers').innerHTML = wrk; lastWorkers = wrk; }
+
+  var r = data.reflector;
+  $('reflector').innerHTML =
+    '<div><dt>Link</dt><dd>' + (r.connected ? '<span class="state-ok">connected</span>' : '<span class="state-bad">not connected, tcd retries on its own</span>') + '</dd></div>' +
+    '<div><dt>Packets in</dt><dd>' + thousands(r.pkts_rx) + '</dd></div><div><dt>Packets out</dt><dd>' + thousands(r.pkts_tx) + '</dd></div>';
+}
+
+// settings
+var lastDeviceRows = '', lastDeviceHead = '', lastWorkers = '';
+// the vocoder table has a column per counter when its box takes it in that
+// width, else the counters of a group in one cell (narrow)
+var tableWide = true, wideNeed = 0;
+function fitTable() {
+  var box = document.querySelector('.tbl'), table = box.firstElementChild;
+  if (tableWide) {
+    table.classList.add('measure');
+    wideNeed = table.offsetWidth;
+    table.classList.remove('measure');
+  }
+  var wide = box.clientWidth >= wideNeed;
+  if (wide !== tableWide) { tableWide = wide; lastDeviceRows = ''; render(); }
+}
+if (window.ResizeObserver) new ResizeObserver(function () { if (data) fitTable(); }).observe(document.querySelector('.tbl'));
+var sameKeys = ['same_dmr', 'same_dstar', 'same_p25', 'same_m17', 'same_usrp'];
+var gainKeys = ['dstar_in', 'dstar_out', 'dmr_in', 'dmr_out'];
+var outgainKeys = ['outgain_dstar', 'outgain_m17', 'outgain_dmr', 'outgain_ysf', 'outgain_imbe', 'outgain_usrp'];
+var agcKeys = ['agc_target', 'agc_attack', 'agc_release', 'agc_maxgain_down',
+  'agc_digital_noisegate', 'agc_digital_maxgain_up', 'agc_digital_gatefloor',
+  'agc_analog_noisegate', 'agc_analog_maxgain_up', 'agc_analog_gatefloor', 'agc_analog_noisesuppress'];
+
+function setVal(inputId, outId, v) {
+  if (v === undefined) return;
+  var el = $(inputId); if (!el) return;
+  el.value = v; $(outId).textContent = v;
+}
+function loadConfig(cfg) {
+  gainKeys.forEach(function (k) { setVal('g_' + k, 'v_' + k, cfg['gain_' + k]); });
+  outgainKeys.forEach(function (k) { var s = k.replace('outgain_', ''); setVal('og_' + s, 'v_og_' + s, cfg[k]); });
+  ysfFollows = !!cfg.outgain_ysf_follows;
+  gainOver = [['DMR', cfg.outgain_dmr], ['YSF DN', cfg.outgain_ysf]].filter(function (x) { return x[1] > 0; }).map(function (x) { return x[0] + ' +' + x[1]; }).join(', ');
+  ysfNote();
+  sameKeys.forEach(function (k) { $(k).value = cfg[k] === false ? 'off' : 'on'; });
+  $('transcode_direct').value = cfg.transcode_direct === false ? 'audio' : 'direct';
+  $('agc_en').checked = cfg.agc_enabled;
+  setVal('og_dmr_bs', 'v_og_dmr_bs', cfg.outgain_dmr_bitstream);
+  setVal('og_dstar_bs', 'v_og_dstar_bs', cfg.outgain_dstar_bitstream);
+  agcKeys.forEach(function (k) { setVal(k, 'v_' + k, cfg[k]); });
+}
+function post(path, body) {
+  return fetch(path, { method: 'POST', body: JSON.stringify(body) }).then(function (r) { if (r.status === 401) showLogin(); return r; });
+}
+
+// MonitorPassword: a login form while there is no session
+var authRequired = false, wsWanted = false;
+function showLogin(msg) {
+  $('login').hidden = false;
+  $('login-msg').textContent = msg || '';
+  $('login-pw').value = '';
+  ($('login-user').value ? $('login-pw') : $('login-user')).focus();
+}
+function checkAuth() {
+  return fetch('api/auth').then(function (r) { return r.json(); }).then(function (j) {
+    authRequired = j.required;
+    $('logout-btn').hidden = !j.required;
+    if (j.required && !j.ok) { showLogin(); return false; }
+    $('login').hidden = true;
+    return true;
+  });
+}
+$('login-form').addEventListener('submit', function (e) {
+  e.preventDefault();
+  fetch('api/login', { method: 'POST', body: JSON.stringify({ user: $('login-user').value.trim(), password: $('login-pw').value }) })
+    .then(function (r) { return r.json().then(function (j) { return { status: r.status, j: j }; }); })
+    .then(function (x) {
+      if (x.status === 200) { $('login').hidden = true; if (!ws || ws.readyState > 1) connect(); }
+      else showLogin(x.j.message || 'Login failed');
+    }).catch(function () { showLogin('No answer from tcd'); });
+});
+$('logout-btn').addEventListener('click', function () {
+  fetch('api/logout', { method: 'POST' }).then(function () { if (ws) ws.close(); showLogin(); });
+});
+
+// the vocoder choice: shown when there is one, "dvsi" is the hardware, "op25" and "codec2" tcd's own vocoders
+function loadCodecs(codecs) {
+  var any = false;
+  ['dstar', 'dmr', 'p25', 'm17'].forEach(function (k) {
+    var c = (codecs || {})[k] || { options: [], use: '' }, sel = $('codec_' + k);
+    sel.innerHTML = c.options.map(function (o) {
+      return '<option value="' + esc(o) + '"' + (o === c.use ? ' selected' : '') + '>' + esc(o === 'dvsi' ? 'DVSI hardware' : o === 'op25' ? 'OP25 (built in)' : o === 'codec2' ? 'Codec2 (built in)' : o) + '</option>';
+    }).join('');
+    $('codec_' + k + '_row').hidden = c.options.length < 2;
+    any = any || c.options.length > 1;
+  });
+  $('pool_row').hidden = !data.pool_available;
+  $('device_pool').value = String(data.config.device_pool || 0);
+  $('compand_row').hidden = !data.pool_available;
+  $('device_compand').value = String(data.config.device_compand || 0);
+  $('codec_group').hidden = !any && !data.pool_available && !data.transcode_available;
+  ambeNote();
+}
+// the AMBE rows (channels, order, speech) only count for a mode on the DVSI hardware: dimmed with a note otherwise
+function ambeNote() {
+  var used = ['dstar', 'dmr'].some(function (k) { return $('codec_' + k).value === 'dvsi'; });
+  ['pool_row', 'devmods_row', 'compand_row'].forEach(function (id) { $(id).classList.toggle('idle', !used); });
+  $('ambe_note').hidden = used || !data.pool_available;
+}
+$('device_pool').addEventListener('change', function (e) { post('api/pool', { pool: e.target.value === '1' }); });
+// the order of the fixed channels as tiles: the arrows move a module one place, drag and
+// drop any number; the first ones (marked) have an AMBE channel, the others a codec plugin
+var devmodsShown = '', devmodsHold = 0, devmodsFocus = null;
+// the order as it is shown and sent: the first n as they are (they have the AMBE
+// channels, place by place), the others by the alphabet (their order changes nothing)
+function devmodsNorm(order, n) { return order.slice(0, n) + order.slice(n).split('').sort().join(''); }
+// own: the answer to a move; the stats' order waits a moment after one (a message
+// built before the move would turn it back)
+function devmodsRender(order, n, own) {
+  order = devmodsNorm(order, n);
+  var key = order + '/' + n;
+  if (key === devmodsShown || (!own && Date.now() < devmodsHold)) return;   // a rebuilt tile swallows a click on its arrows
+  devmodsShown = key;
+  var tile = function (m, i) {
+    var hw = i < n, e = esc(m);
+    return '<span class="tile' + (hw ? ' hw' : '') + '" draggable="true" data-m="' + e + '">' +
+      (hw ? '<b>' + e + '</b><span class="tl">Channel ' + (i + 1) + '</span><span class="ta">' +
+            '<button type="button" data-m="' + e + '" data-d="-1"' + (i ? '' : ' disabled') + ' aria-label="Module ' + e + ' earlier">‹</button>' +
+            '<button type="button" data-m="' + e + '" data-d="1"' + (i < n - 1 ? '' : ' disabled') + ' aria-label="Module ' + e + ' later">›</button></span>'
+          : '<button type="button" class="take" data-m="' + e + '" data-d="-1" aria-label="AMBE channel ' + n + ' for module ' + e + '" title="Module ' + e + ' takes AMBE channel ' + n + ' (' + esc(order.charAt(n - 1)) + ' goes to the plugin)"><b>' + e + '</b><span class="tl">Plugin</span></button>') + '</span>';
+  };
+  var all = order.split('');
+  $('device_modules').innerHTML =
+    '<div class="order-line"><span class="order-tiles">' + all.slice(0, n).map(function (m, i) { return tile(m, i); }).join('') + '</span></div>' +
+    (all.length > n ? '<div class="order-line"><span class="order-tiles">' + all.slice(n).map(function (m, i) { return tile(m, n + i); }).join('') + '</span></div>' +
+      '<p class="hint">Drag a module to its place, use the arrows, or click a plugin module: it takes the last AMBE channel</p>' : '');
+  // the arrow that was used keeps the focus (the other one of its tile at the end of the row)
+  if (devmodsFocus) {
+    var bs = $('device_modules').querySelectorAll('button[data-m="' + devmodsFocus.m + '"]');
+    var b = Array.prototype.filter.call(bs, function (x) { return x.dataset.d === devmodsFocus.d && !x.disabled; })[0] ||
+            Array.prototype.filter.call(bs, function (x) { return !x.disabled; })[0];
+    if (b) b.focus();
+    devmodsFocus = null;
+  }
+}
+function devmodsSend(order) {
+  var n = Number($('device_modules').dataset.n) || 0;
+  devmodsHold = Date.now() + 2000;
+  post('api/devmods', { modules: devmodsNorm(order, n) }).then(function (r) { return r.json().then(function (j) {
+    $('devmods_msg').textContent = r.ok ? '' : j.message || 'refused';
+    devmodsHold = Date.now() + 2000;
+    if (r.ok && j.modules) devmodsRender(j.modules, n, true);
+  }); }).catch(function () { $('devmods_msg').textContent = 'no answer from tcd'; });
+}
+// module m to place `to` among the modules with a channel; one from the plugins
+// pushes the last of them out, and one of them dropped on a plugin module (to >= n)
+// changes places with it
+function devmodsMove(m, to) {
+  var n = Number($('device_modules').dataset.n) || 0, o = devmodsShown.split('/')[0].split(''), i = o.indexOf(m);
+  if (i < 0 || to < 0 || to >= o.length || to === i || n < 1) return;
+  if (i >= n && to >= n) return;                       // within the plugins: the alphabet
+  if (i < n && to >= n) { o[i] = o[to]; o[to] = m; }   // out of the channels: the other one in
+  else { o.splice(i, 1); o.splice(Math.min(to, n - 1), 0, m); }
+  devmodsSend(o.join(''));
+}
+$('device_modules').addEventListener('click', function (e) {
+  var b = e.target.closest('button'); if (!b) return;
+  var n = Number($('device_modules').dataset.n) || 0, i = devmodsShown.indexOf(b.dataset.m);
+  devmodsFocus = { m: b.dataset.m, d: b.dataset.d };
+  devmodsMove(b.dataset.m, i >= n ? n - 1 : i + Number(b.dataset.d));
+});
+var devmodsDrag = '';
+$('device_modules').addEventListener('dragstart', function (e) { var t = e.target.closest('.tile'); if (t) { devmodsDrag = t.dataset.m; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', devmodsDrag); } });
+$('device_modules').addEventListener('dragover', function (e) { if (devmodsDrag && e.target.closest('.tile')) e.preventDefault(); });
+$('device_modules').addEventListener('drop', function (e) {
+  var t = e.target.closest('.tile'); if (!t || !devmodsDrag) return;
+  e.preventDefault();
+  devmodsMove(devmodsDrag, devmodsShown.indexOf(t.dataset.m));
+  devmodsDrag = '';
+});
+// the speech packets of the AMBE devices: each is opened again for it when its streams are done
+$('device_compand').addEventListener('change', function (e) { post('api/compand', { compand: { '0': 'linear', '1': 'ulaw', '3': 'alaw' }[e.target.value] }); });
+$('devices').addEventListener('click', function (e) {
+  var b = e.target.closest('.dev-btn'); if (!b) return;
+  post('api/device', { device: Number(b.dataset.dev), out: b.dataset.out === '1' });
+});
+['dstar', 'dmr', 'p25', 'm17'].forEach(function (k) {
+  $('codec_' + k).addEventListener('change', function (e) { ambeNote(); post('api/codec', { codec: k, use: e.target.value }); });
+});
+
+gainKeys.forEach(function (k) {
+  var el = $('g_' + k); if (!el) return;
+  el.addEventListener('input', function () { $('v_' + k).textContent = el.value; post('api/gain', { type: k, db: parseInt(el.value, 10) }); });
+});
+// YSF DN has no gain of its own yet (no OutputGainYSF): its slider goes with DMR's until it is moved
+var ysfFollows = false;
+// a DMR or YSF DN gain above 0 (tcd.ini can have one): the sliders end at 0, so it is said
+var gainOver = '';
+// the reflector moves YSF DN by -24 to +12 dB from DMR: said when the sliders ask for more
+function ysfNote() {
+  var d = Number($('og_dmr').value), y = Number($('og_ysf').value), eff = Math.max(d - 24, Math.min(d + 12, y));
+  $('og_ysf_msg').textContent = gainOver ? 'tcd.ini has a gain above 0 (' + gainOver + '); the sliders end at 0' :
+    ysfFollows ? 'YSF DN follows DMR until it is moved' :
+    eff !== y ? 'YSF DN can be 24 dB under to 12 dB over DMR: ' + eff + ' in effect' : '';
+}
+outgainKeys.forEach(function (k) {
+  var s = k.replace('outgain_', ''), el = $('og_' + s); if (!el) return;
+  el.addEventListener('input', function () {
+    $('v_og_' + s).textContent = el.value; post('api/gain', { type: k, db: parseInt(el.value, 10) });
+    if (k === 'outgain_ysf') ysfFollows = false;
+    if (k === 'outgain_dmr' || k === 'outgain_ysf') gainOver = '';
+    if (k === 'outgain_dmr' && ysfFollows) setVal('og_ysf', 'v_og_ysf', el.value);
+    if (k === 'outgain_dmr' || k === 'outgain_ysf') ysfNote();
+  });
+});
+agcKeys.forEach(function (k) {
+  var el = $(k); if (!el) return;
+  el.addEventListener('input', function () {
+    $('v_' + k).textContent = el.value;
+    var body = {}; body[k.replace('agc_', '')] = parseFloat(el.value);
+    post('api/agc', body);
+  });
+});
+$('agc_en').addEventListener('change', function (e) { post('api/agc', { enabled: e.target.checked }); });
+$('og_dmr_bs').addEventListener('input', function (e) { $('v_og_dmr_bs').textContent = e.target.value; post('api/agc', { outgain_dmr_bitstream: parseInt(e.target.value, 10) }); });
+$('transcode_direct').addEventListener('change', function (e) {
+  post('api/agc', { transcode_direct: e.target.value === 'direct' });
+});
+$('og_dstar_bs').addEventListener('input', function (e) { $('v_og_dstar_bs').textContent = e.target.value; post('api/agc', { outgain_dstar_bitstream: parseInt(e.target.value, 10) }); });
+sameKeys.forEach(function (k) {
+  $(k).addEventListener('change', function (e) { var b = {}; b[k] = e.target.value === 'on'; post('api/agc', b); });
+});
+
+var saveTimer = null;
+$('btn_save').addEventListener('click', function () {
+  var s = $('save_status');
+  s.className = 'save-state muted'; s.textContent = 'Saving';
+  clearTimeout(saveTimer);
+  fetch('api/save', { method: 'POST' }).then(function (r) { if (r.status === 401) showLogin(); return r.json(); }).then(function (j) {
+    if (j.status === 'ok') { s.className = 'save-state state-ok'; s.textContent = 'Saved to tcd.ini'; }
+    else { s.className = 'save-state state-bad'; s.textContent = 'Not saved: ' + (j.message || 'tcd gave no reason'); }
+  }).catch(function () {
+    s.className = 'save-state state-bad'; s.textContent = 'Not saved: no answer from tcd';
+  }).then(function () { saveTimer = setTimeout(function () { s.textContent = ''; }, 5000); });
+});
+
+checkAuth().then(function (ok) { if (ok) connect(); }).catch(function () { connect(); });
+</script>
+</body>
+</html>

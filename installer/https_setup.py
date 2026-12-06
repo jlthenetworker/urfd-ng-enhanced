@@ -1,0 +1,59 @@
+"""Optional public HTTPS dashboard; radio listeners remain private."""
+import re, socket, subprocess, ssl, urllib.request
+from pathlib import Path
+WEBROOT=Path('/var/www/urf-review-acme')
+HOOK=Path('/etc/letsencrypt/renewal-hooks/deploy/urf-review-web-reload.sh')
+CERTROOT=Path('/etc/letsencrypt')
+
+def validate(host,email):
+    if len(host)>253 or not re.fullmatch(r'(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?',host):
+        raise ValueError('Enter a valid public DNS hostname')
+    if not re.fullmatch(r'[A-Za-z0-9.!#$%&*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}',email) or len(email)>254:
+        raise ValueError('Enter a valid certificate contact email')
+
+def preflight(host,email):
+    import os, shutil
+    validate(host,email)
+    if not shutil.which('certbot'): raise RuntimeError('Install certbot before using HTTPS mode')
+    if not socket.getaddrinfo(host,80,socket.AF_INET,socket.SOCK_STREAM): raise RuntimeError('Public DNS A record required')
+    for p in (WEBROOT,HOOK,CERTROOT/'live'/host,CERTROOT/'archive'/host,CERTROOT/'renewal'/(host+'.conf')):
+        if os.path.lexists(p): raise RuntimeError('Existing HTTPS path; refusing overwrite: '+str(p))
+    for port in (80,443):
+        with socket.socket() as s:s.bind(('0.0.0.0',port))
+
+def nginx_config(private,host,tls=False):
+    validate(host,'placeholder@example.com')
+    if not private.endswith('}\n'): raise ValueError('Unexpected base nginx config')
+    http='''    server {
+        listen 80;
+        server_name HOST;
+        location ^~ /.well-known/acme-challenge/ { root /var/www/urf-review-acme; try_files $uri =404; }
+        location / { RESPONSE }
+    }
+'''.replace('HOST',host).replace('RESPONSE','return 301 https://'+host+'$request_uri;' if tls else 'return 404;')
+    public=''
+    if tls:
+        private_server=private[private.index('    server {'):private.rindex('}')]
+        public=private_server.replace('listen 127.0.0.1:8080;','listen 443 ssl;').replace('server_name localhost;',f'''server_name {host};
+        ssl_certificate /etc/letsencrypt/live/{host}/fullchain.pem;
+        ssl_certificate_key /etc/letsencrypt/live/{host}/privkey.pem;
+        ssl_protocols TLSv1.2 TLSv1.3;''')
+    return private[:-2]+http+public+'}\n'
+
+def hook(host):
+    validate(host,'placeholder@example.com')
+    return f'''#!/bin/sh
+set -eu
+[ "${{RENEWED_LINEAGE:-}}" = "/etc/letsencrypt/live/{host}" ] || exit 0
+/usr/sbin/nginx -t -c /etc/urf-review-nginx.conf
+systemctl reload urf-review-web
+'''
+
+def issue(host,email,run):
+    validate(host,email)
+    run('certbot','certonly','--non-interactive','--agree-tos','--email',email,'--webroot','-w',str(WEBROOT),'--cert-name',host,'-d',host,timeout=600)
+
+def verify(host):
+    # Normal DNS, trust chain and hostname verification; no insecure TLS bypass.
+    with urllib.request.urlopen('https://'+host+'/',timeout=15,context=ssl.create_default_context()) as r:
+        if r.status!=200 or b'js/admin.js' not in r.read():raise RuntimeError('Public HTTPS dashboard verification failed')

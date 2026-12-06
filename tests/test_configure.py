@@ -1,0 +1,27 @@
+import configparser, importlib.util, json, pathlib, subprocess, sys, tempfile, unittest
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+def load(name,path):
+    s=importlib.util.spec_from_file_location(name,path); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
+cfg=load('configure',ROOT/'installer/configure.py'); engine=load('activation_engine',ROOT/'supervisor/activation-engine.py')
+def parse(s):
+    c=configparser.ConfigParser(interpolation=None); c.optionxform=str; c.read_string(s); return c
+class ConfigTests(unittest.TestCase):
+    def gen(self,**kw): return cfg.generate('URF999','https://reflector.example.com',**kw)
+    def test_default(self):
+        f=self.gen(); c=parse(f['urfd.ini']); self.assertEqual(c['Modules']['Modules'],'A'); self.assertEqual(c['Modules']['ProtocolsA'],'M17'); self.assertEqual(c['Transcoder']['Port'],'0'); self.assertNotIn('tcd.ini',f)
+        self.assertEqual(c['MMDVMClient']['Enable'],'false'); self.assertEqual(c['CallingHome']['Enable'],'false'); self.assertEqual(c['DHT']['Enable'],'false'); self.assertEqual(c['Admin']['BindingAddress'],'127.0.0.1'); self.assertEqual(c['WebSocket']['BindingAddress'],'127.0.0.1')
+        self.assertEqual(engine.endpoints(f['urfd.ini'].encode())[0],{('tcp','127.0.0.1:10101'),('tcp','127.0.0.1:10102'),('udp','127.0.0.1:17000')}); self.assertEqual(engine.required_tc_sessions(f['urfd.ini'].encode(),json.loads(f['health-policy.json'])),0)
+    def test_unique(self): self.assertNotEqual(parse(self.gen()['urfd.ini'])['Admin']['Password'],parse(self.gen()['urfd.ini'])['Admin']['Password'])
+    def test_all_modules(self):
+        c=parse(self.gen(modules='ABCDEFGHIJKLMNOPQRSTUVWXYZ')['urfd.ini']); self.assertEqual(len(c['Modules']['Modules']),26); self.assertTrue(all(c['Modules']['Protocols'+m]=='M17' for m in c['Modules']['Modules']))
+    def test_tc(self):
+        f=self.gen(modules='ABC',tc_modules='BC',sessions=2); c=parse(f['urfd.ini']); t=parse('[TCD]\n'+f['tcd.ini']); self.assertEqual(c['Transcoder']['Password'],t['TCD']['Password']); self.assertNotEqual(c['Admin']['Password'],t['TCD']['Password']); self.assertEqual(engine.required_tc_sessions(f['urfd.ini'].encode(),json.loads(f['health-policy.json'])),2)
+    def test_multimode(self):
+        f=self.gen(protocols=('M17','P25','NXDN','YSF','MMDVM'),p25_id=123,nxdn_id=123); c=parse(f['urfd.ini']); self.assertEqual(c['MMDVM']['RequireAuth'],'true'); self.assertEqual(len(engine.endpoints(f['urfd.ini'].encode())[0]),7)
+    def test_invalid(self):
+        for kw in ({'modules':'AA'},{'modules':''},{'modules':'A\nB'},{'protocols':('bad',)},{'protocols':('P25',)},{'bind':'0.0.0.0'},{'tc_modules':'Z','sessions':1},{'sessions':1},{'tc_modules':'A','sessions':0},{'data_dir':'/tmp/../etc'}):
+            with self.subTest(kw=kw),self.assertRaises(ValueError): self.gen(**kw)
+    def test_private_no_overwrite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target=pathlib.Path(tmp)/'out'; cmd=[sys.executable,str(ROOT/'installer/configure.py'),str(target),'--callsign','URF999','--url','https://reflector.example.com']; subprocess.run(cmd,check=True,capture_output=True); old=(target/'urfd.ini').read_bytes(); self.assertEqual(target.stat().st_mode&0o777,0o700); self.assertTrue(all(p.stat().st_mode&0o777==0o600 for p in target.iterdir())); self.assertNotEqual(subprocess.run(cmd,capture_output=True).returncode,0); self.assertEqual((target/'urfd.ini').read_bytes(),old)
+if __name__=='__main__': unittest.main(verbosity=2)

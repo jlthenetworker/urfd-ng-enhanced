@@ -1,0 +1,50 @@
+# Prerequisites
+*.d
+
+# Compiled Object files
+*.slo
+*.lo
+*.o
+*.obj
+
+# Files
+tcd.*
+
+# Visual Studio
+.vscode
+
+# Executables
+tcd
+tcdmon
+
+# Shared files copied from urfd during build
+IP.cpp
+IP.h
+TCPacketDef.h
+TCSocket.cpp
+TCSocket.h
+WakeFd.h
+Timer.h
+Golay24128.cpp
+Golay24128.h
+YSFDefines.h
+SHA256.cpp
+SHA256.h
+RejectLog.cpp
+RejectLog.h
+ThreadName.h
+AmbeGain.h
+AmbeFrameCheck.h
+LevelTable.h
+ModuleIndex.h
+monitor_html.cpp
+# the templates and build options are part of the repository
+!config/tcd.ini
+!config/tcd.service
+!tcd.mk
+
+# test tools built in tools/
+tools/codectest
+tools/decode
+tools/dvsitest
+tools/ambecheck
