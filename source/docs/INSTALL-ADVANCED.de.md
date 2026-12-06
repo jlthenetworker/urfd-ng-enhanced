@@ -1,5 +1,7 @@
 # urfd und tcd von Hand installieren
 
+> **Nur Upstream-Referenz.** Pfade, Vorlagen und Dienste unten beschreiben nicht den nativen Enhanced-Installer. Siehe [Enhanced-Anleitung](../../docs/INSTALL-ENHANCED.md).
+
 [English](INSTALL-ADVANCED.md) | **Deutsch**
 
 Diese Anleitung ist für alle, die sich mit Linux auskennen und selbst einrichten wollen: den Reflektor in Docker ohne Setup-Script, den Reflektor ohne Docker, das Dashboard auf dem eigenen Webserver, den Transcoder allein. Einfacher geht es mit [`setup.sh`](../setup.sh), siehe [INSTALL.de.md](INSTALL.de.md); es erledigt die Docker-Schritte unten selbst.
