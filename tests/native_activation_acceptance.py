@@ -3,6 +3,7 @@
 import importlib.util
 from importlib.machinery import SourceFileLoader
 import json
+import fcntl
 import os
 import socket
 import string
@@ -63,7 +64,16 @@ def main():
             response = api('general_config_edit',action=action,revision=rev,changes=changes)
             require(response.get('status') == 'ok', 'Native '+action+' failed: '+str(response.get('message','')))
         require(m.sha(m.private(INI)) == rev, 'Stage changed active INI')
-        m.dump(queue,{'revision':rev,'draft_revision':m.sha(m.private(draft))})
+        review = api('general_config_activation',action='review')
+        require(review.get('status')=='ok' and review.get('revision')==rev, 'Activation review failed')
+        require(review.get('draft_revision')==m.sha(m.private(draft)), 'Draft revision mismatch')
+        args = {'action':'activate','revision':rev,'draft_revision':review['draft_revision']}
+        require(api('general_config_activation',**args,confirmation='WRONG').get('status')!='ok' and not queue.exists(),'Missing confirmation accepted')
+        bad = dict(args,draft_revision='invalid')
+        require(api('general_config_activation',**bad,confirmation='RESTART').get('status')!='ok' and not queue.exists(),'Stale draft accepted')
+        response=api('general_config_activation',**args,confirmation='RESTART')
+        require(response.get('status')=='ok','Activation request failed')
+        require(json.loads(m.private(queue))=={'revision':rev,'draft_revision':review['draft_revision']},'Unexpected queue contents')
     def result(expected):
         require(not queue.exists() and not journal.exists(), 'Transaction did not finish')
         require(json.loads(m.private(history))[-1]['result'] == expected, 'Unexpected transaction result')
@@ -75,15 +85,27 @@ def main():
     # Stop the background supervisor so fault injection and queue ownership are deterministic.
     svc('stop','urf-config-supervisor.service')
     try:
-        policy['activation_allowed'] = True
-        m.dump(policy_path,policy)
+        require(api('general_config_activation',action='status').get('status') != 'ok',
+                'Default gate unexpectedly open')
         m.atomic(marker,b'production-v1\n')
         require(api('general_config_activation',action='status').get('status') != 'ok',
-                'Distribution request gate unexpectedly open')
+                'Marker alone opened gate')
+        m.remove(marker)
+        policy['activation_allowed'] = True
+        m.dump(policy_path,policy)
+        require(api('general_config_activation',action='status').get('status') != 'ok',
+                'Policy alone opened gate')
+        m.atomic(marker,b'production-v1\n')
+        require(api('general_config_activation',action='status').get('status') == 'ok',
+                'Authorized activation gate did not open')
+        print('[PASS] Default-off and dual authorization gates',flush=True)
         initial_pid=m.pid()
         stage('Modules','Modules',string.ascii_uppercase)
-        run_engine()
+        require(api('general_config_edit',action='discard',revision=m.sha(original)).get('code')=='activation_busy','Queued activation did not block edit')
+        svc('start','urf-config-supervisor.service')
+        m.wait(lambda: not queue.exists() and not journal.exists() and not draft.exists(),180)
         result('ACTIVATED')
+        svc('stop','urf-config-supervisor.service')
         require(m.pid()!=initial_pid and len(m.expected_modules(m.private(INI)))==26,'All-module restart not verified')
         print('[PASS] Native C++ stage and supervisor activation of all 26 modules',flush=True)
         stage('Modules','Modules','ABC')
@@ -91,6 +113,11 @@ def main():
         result('ACTIVATED')
         require(m.private(INI)==original,'Module removal failed to restore exact baseline')
         print('[PASS] Native removal and authenticated permissions',flush=True)
+        lock=path('.transaction.lock')
+        with lock.open('rb') as held:
+            fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            require(api('general_config_edit',action='discard',revision=m.sha(original)).get('code')=='activation_busy','Concurrent writer bypassed lock')
+        print('[PASS] Concurrent configuration mutation blocked by transaction lock',flush=True)
         with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as occupied:
             occupied.bind(('127.0.0.1',0))
             target=occupied.getsockname()[1]
