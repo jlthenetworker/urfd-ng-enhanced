@@ -25,7 +25,9 @@ jobs:
           sudo python3 -m unittest discover -s tests -v 2>&1 | tee /tmp/urf-regression.log
           ! grep -E 'skipped[= ]|\.\.\. skipped' /tmp/urf-regression.log
       - name: Native compilation
-        run: make -C source/reflector -j1 DHT=false CRED_SQLITE=false CRED_MYSQL=false CRED_PGSQL=false urfd inicheck
+        run: |
+          cp source/config/urfd.mk source/reflector/urfd.mk
+          make -C source/reflector -j1 DHT=false CRED_SQLITE=false CRED_MYSQL=false CRED_PGSQL=false urfd inicheck
       - name: JavaScript syntax
         run: |
           node --check source/dashboard/js/admin.js
