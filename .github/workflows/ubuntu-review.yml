@@ -43,6 +43,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential nlohmann-json3-dev libcurl4-gnutls-dev libopus-dev libssl-dev libwebsockets-dev pkg-config python3 iproute2 nginx time
           sudo systemctl disable --now nginx
+      - name: Secure installation parents on disposable hosted runner
+        run: |
+          for d in /usr/local /usr/local/bin /usr/local/sbin /usr/local/etc /usr/local/share; do
+            sudo test -d "$d"
+            sudo test ! -L "$d"
+            sudo stat -c '%A %U:%G %n' "$d"
+            sudo chown root:root "$d"
+            sudo chmod go-w "$d"
+          done
       - name: Install isolated loopback reflector
         run: printf 'URF999\nABC\nM17,YSF,MMDVM\nINSTALL ON FRESH VM\n' | sudo ./setup.sh --install
       - name: Verify native services and update
