@@ -1,6 +1,5 @@
 """Real dashboard browser acceptance, only on disposable GitHub-hosted runner."""
 import configparser
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -101,11 +100,19 @@ def main():
                 count=history_count()
                 click('Review / activate draft')
                 # Wait for asynchronous review confirmation before accepting later dialogs.
-                page.wait_for_timeout(300)
-                wait_for(lambda: len(dialogs)>0 and 'Activate this saved draft?' in dialogs[-1],'Review dialog missing',30)
+                deadline=time.monotonic()+30
+                while not (dialogs and 'Activate this saved draft?' in dialogs[-1]):
+                    require(time.monotonic()<deadline,'Review dialog missing')
+                    page.wait_for_timeout(100)
+                # Wait until the async handler releases its busy flag before retrying.
+                page.wait_for_timeout(250)
                 require(not QUEUE.exists() and history_count()==count and INI.read_bytes()==before,'Cancelled review changed state')
                 accept[0]=True
                 click('Review / activate draft')
+                deadline=time.monotonic()+120
+                while not (not DRAFT.exists() and not QUEUE.exists() and not JOURNAL.exists() and INI.read_bytes()!=before):
+                    require(time.monotonic()<deadline,'Browser activation did not finish')
+                    page.wait_for_timeout(250)
                 wait_for(lambda: not DRAFT.exists() and not QUEUE.exists() and not JOURNAL.exists() and INI.read_bytes()!=before,'Browser activation did not finish')
                 require(json.loads(HISTORY.read_text())[-1]['result']=='ACTIVATED','Activation history mismatch')
                 page.wait_for_function('window.URF && URF.state.connected',timeout=60000)
