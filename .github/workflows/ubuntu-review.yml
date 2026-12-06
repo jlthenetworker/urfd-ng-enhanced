@@ -68,6 +68,15 @@ jobs:
         run: |
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 tests/native_activation_acceptance.py
           sudo sha256sum -c /root/urf-review-ini.sha
+      - name: Install browser acceptance dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/urf-browser"
+          "$RUNNER_TEMP/urf-browser/bin/pip" install playwright==1.51.0
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/urf-browsers" "$RUNNER_TEMP/urf-browser/bin/python" -m playwright install --with-deps chromium
+      - name: Native browser acceptance
+        run: |
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT env PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/urf-browsers" "$RUNNER_TEMP/urf-browser/bin/python" tests/native_browser_acceptance.py
+          sudo sha256sum -c /root/urf-review-ini.sha
       - name: Uninstall and preserve operator data
         run: |
           printf 'UNINSTALL REVIEW VM\n' | sudo ./uninstall.sh --apply
