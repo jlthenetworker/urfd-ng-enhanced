@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run only on a disposable GitHub-hosted loopback review installation."""
 import importlib.util
+from importlib.machinery import SourceFileLoader
 import json
 import os
 import socket
@@ -12,7 +13,7 @@ from pathlib import Path
 INI = Path('/usr/local/etc/urfd-ng/urfd.ini')
 STATE = Path('/var/lib/urf-config-supervisor')
 def load(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
+    spec = importlib.util.spec_from_file_location(name, str(path), loader=SourceFileLoader(name, str(path)))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
