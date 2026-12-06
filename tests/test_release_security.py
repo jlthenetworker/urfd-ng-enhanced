@@ -28,7 +28,22 @@ class SecurityTests(unittest.TestCase):
         data = generate('URF999', 'http://127.0.0.1:8080/')
         self.assertIs(json.loads(data['health-policy.json'])['activation_allowed'], False)
         source = (ROOT / 'source/reflector/BMConfigManager.cpp').read_text()
-        self.assertIn('const bool distributionActivationReady = false;', source)
+        # Static contract supplements native dual-gate behavioral acceptance.
+        gate = source.split('json BMGeneralActivation(const json &cmd)', 1)[1]
+        checks = (
+            'path != "/usr/local/etc/urfd-ng/urfd.ini"',
+            'st.st_uid==0 && st.st_nlink==1 && !(st.st_mode & 0077)',
+            'readPrivate(path+".activation-enabled",marker)',
+            'marker!="production-v1\\n"',
+            'readPrivate("/var/lib/urf-config-supervisor/health-policy.json",policyRaw)',
+            '!policy["activation_allowed"].is_boolean()',
+            '!policy["activation_allowed"].get<bool>()',
+        )
+        for check in checks:
+            self.assertIn(check, gate)
+            self.assertLess(gate.index(check), gate.index('BMWriteFile(queue,'))
+        self.assertNotIn('.activation-enabled', data)
+        self.assertNotIn('activation-enabled', data)
 
     def test_bridge_requires_explicit_password(self):
         # Source-level contract, not a compiled API test.
