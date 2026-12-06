@@ -1,4 +1,4 @@
-# Native installation — review only
+# Native installation — private beta
 
 Use a fresh, disposable Ubuntu Server 24.04 x86-64 VM. Budget test target: 1 vCPU, 1 GiB RAM, 25 GB disk, approximately 2.5 GiB total swap. This is a tested initial build profile, not a guaranteed runtime capacity. Local transcoding and sustained traffic have not been benchmarked.
 
@@ -20,9 +20,9 @@ To access the private dashboard: `ssh -N -L 8080:127.0.0.1:8080 USER@SERVER`, th
 
 ## Optional exposure
 
-For HTTPS install `certbot` first, point a DNS A record at the host, allow TCP 80 and 443, and run `sudo ./setup.sh --install --https`. The wizard requests hostname and certificate contact email. It provisions webroot validation, redirect, TLS, renewal hook and the private listener. Automated issuance on the new build remains untested. Do not expose admin TCP 10101, internal WebSocket TCP 10102 or private HTTP 8080 to the internet. Keep SSH access restricted.
+For HTTPS install `certbot` first, point a DNS A record at the host, allow TCP 80 and 443, and run `sudo ./setup.sh --install --https`. The wizard requests hostname and certificate contact email. It provisions webroot validation, redirect, TLS, renewal hook and the private listener. Automated issuance, HTTPS redirect, renewal dry-run and a manually invoked renewal hook succeeded on the disposable beta VPS; actual scheduled renewal was not observed. Do not expose admin TCP 10101, internal WebSocket TCP 10102 or private HTTP 8080 to the internet. Keep SSH access restricted.
 
-Add `--public-radio` only if public radio service is intended. Provide the actual public IPv4 address, and open only the selected UDP ports shown by the wizard. The installer does not modify firewalls. Configure MMDVM hotspot authentication before use. Directory registration, external bridges and transcoding are not automatically configured. Public radio traffic and IPv6 remain unverified.
+Add `--public-radio` only if public radio service is intended. Provide the actual public IPv4 address, and open only the selected UDP ports shown by the wizard. The installer does not modify firewalls. Configure MMDVM hotspot authentication before use. Directory registration, external bridges and transcoding are not automatically configured. External YSF routing and DMR authentication were demonstrated; detailed M17/DMR audio and IPv6 evidence remain incomplete. The default ID databases are empty: before MMDVM authentication, populate the configured DMR ID file with verified mappings in `id;callsign;name` format (name optional). The file-mode lookup checks changes every ten seconds; use operator-authorized data and keep it out of Git.
 
 ## Maintenance
 
