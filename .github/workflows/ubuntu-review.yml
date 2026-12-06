@@ -60,6 +60,10 @@ jobs:
           sudo sh -c 'sha256sum /usr/local/etc/urfd-ng/urfd.ini > /root/urf-review-ini.sha'
           printf 'UPDATE REVIEW VM\n' | sudo ./update.sh --apply
           sudo sha256sum -c /root/urf-review-ini.sha
+      - name: Native activation and recovery acceptance
+        run: |
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 tests/native_activation_acceptance.py
+          sudo sha256sum -c /root/urf-review-ini.sha
       - name: Uninstall and preserve operator data
         run: |
           printf 'UNINSTALL REVIEW VM\n' | sudo ./uninstall.sh --apply
