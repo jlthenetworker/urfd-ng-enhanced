@@ -1653,17 +1653,22 @@ json BMGeneralActivation(const json &cmd)
 {
     std::lock_guard<std::mutex> lock(bmConfigMutex);
     const auto path = g_Reflector.GetConfigPath();
-    // Distribution review gate: remove only after independent installation tests.
-    const bool distributionActivationReady = false;
-    if (!distributionActivationReady || path != "/usr/local/etc/urfd-ng/urfd.ini")
+    // Native distribution remains default-off: both root-owned policy and marker are required.
+    if (path != "/usr/local/etc/urfd-ng/urfd.ini")
         return BMError("Activation supervisor is not enabled for this configuration");
     auto readPrivate = [](const std::string &p, std::string &out) {
         struct stat st {};
-        return !lstat(p.c_str(),&st) && S_ISREG(st.st_mode) && st.st_uid==0 && !(st.st_mode & 0077) && st.st_size<=65536 && BMReadFile(p,out);
+        return !lstat(p.c_str(),&st) && S_ISREG(st.st_mode) && st.st_uid==0 && st.st_nlink==1 && !(st.st_mode & 0077) && st.st_size<=65536 && BMReadFile(p,out);
     };
-    std::string marker;
+    std::string marker, policyRaw;
     if (!readPrivate(path+".activation-enabled",marker) || marker!="production-v1\n")
         return BMError("Activation supervisor is not enabled");
+    if (!readPrivate("/var/lib/urf-config-supervisor/health-policy.json",policyRaw))
+        return BMError("Activation policy unavailable");
+    const auto policy=json::parse(policyRaw,nullptr,false);
+    if (!policy.is_object() || !policy.contains("activation_allowed") ||
+        !policy["activation_allowed"].is_boolean() || !policy["activation_allowed"].get<bool>())
+        return BMError("Activation policy disabled");
     const auto action=cmd.value("action",std::string());
     const auto queue=path+".activation-request.json";
     const auto history=path+".activation-history.json";
