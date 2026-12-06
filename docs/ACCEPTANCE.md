@@ -10,7 +10,8 @@ Use disposable environments only. Never aim tests at the existing production ref
 - [ ] Automated HTTPS issuance, WSS login, renewal dry-run and reload hook verified against a real DNS hostname.
 - [ ] Public selected radio UDP protocols reachable; internal admin ports private; real M17/DMR/YSF voice and module permission tests.
 - [x] Native generic supervisor: C++ validate/stage, add all 26 modules, remove added modules, authenticated runtime permissions, occupied UDP port rejection, exact rollback after injected health failure, and recovery after injected interruption.
-- [ ] End-to-end authenticated activation request, real supervisor daemon queue processing, concurrent writes and bridge/transcoder policy. Keep activation off by default.
+- [x] Authenticated activation API request, actual supervisor daemon queue processing, dual authorization gates, invalid confirmation and stale revision rejection, concurrent write protection on a loopback installation.
+- [ ] Browser/WSS activation, native bridge/transcoder health policy and operator enable/disable workflow. Keep activation off by default.
 - [ ] Final secret scan, third-party licensing review, release notes and independent operator install.
 
 Prior evidence: a previous review build passed initial install and manual HTTPS setup on a 1-vCPU/1-GiB Ubuntu 24.04 VPS; production-specific module lifecycle and rollback passed isolated testing. These are not substitutes for testing this exact generalized snapshot.
@@ -18,3 +19,5 @@ Prior evidence: a previous review build passed initial install and manual HTTPS 
 CI evidence: [Ubuntu review acceptance run #3](https://github.com/jlthenetworker/urfd-ng-enhanced/actions/runs/47635291718), commit `b5f5a6d93a05b9b5bd220f0871beba4485ecde1c`, both jobs successful on December 6, 2026. Hosted runner installation parent permissions were secured before install; this does not validate unmodified host permissions, public HTTPS, public radio traffic or native activation.
 
 CI evidence: [run #5](https://github.com/jlthenetworker/urfd-ng-enhanced/actions/runs/47638006462), commit `a600421e05a62bc32c610ff9ca1908c21db4b19e`: both jobs passed; real restart/rollback operations with directly submitted queue and injected failures, not end-to-end activation API or daemon queue processing.
+
+CI evidence: [run #9](https://github.com/jlthenetworker/urfd-ng-enhanced/actions/runs/47671024943), commit `409c37108c7245dd3354bfaae89d91e2115ce0a2`: both jobs successful, including native authenticated activation and concurrency acceptance. Public deployment and browser activation remain unverified.
