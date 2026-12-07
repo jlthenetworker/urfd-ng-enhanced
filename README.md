@@ -13,6 +13,12 @@ I initially built the customization to the admin portal for some of my needs. Th
 I will not be able to provide full time support. If you would like to report a bug, feel free to submit it under Issues.
 
 - Jake, N9KRG
+
+________________________________________________________________________________________________________________________________________________
+
+SCREENSHOTS OF THE ENHANCED ADMIN PORTAL
+
+
 <img width="2836" height="1414" alt="image" src="https://github.com/user-attachments/assets/f95b7003-51d1-4443-b096-b021eb2549f2" />
 
 <img width="2896" height="1418" alt="image" src="https://github.com/user-attachments/assets/434d7b84-7bfe-419c-8eeb-b2e0644edbba" />
