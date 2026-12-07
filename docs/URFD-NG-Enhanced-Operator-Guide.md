@@ -83,6 +83,8 @@ Only choices **1–4** can ask for administrator access. If `sudo` prompts for a
 
 Enter your authorized reflector callsign, the module letters you want (for example `ABC`), and a comma-separated list of protocols (for example `M17,YSF,MMDVM`). If you select P25 or NXDN, enter the assigned reflector ID when prompted. For public HTTPS, enter the hostname and certificate contact email; for public radio, enter the public IPv4 address, not `0.0.0.0` or the VM's private address. The wizard shows a summary before it installs. Type **`INSTALL ON FRESH VM`** only if the summary is correct. Compilation uses one make job and can take several minutes. The installer leaves TCD, external bridges, and directory registration unconfigured. Native builds disable DHT and optional SQL credential backends. For automation, explicit flags remain available; run `./setup.sh --help` to see them.
 
+Run `./setup.sh` from an unrecorded terminal without putting `sudo` in front of the command. The wizard asks you to choose and confirm your web Admin password before it requests administrator access, so the password does not pass through `sudo` terminal input. If you're logged in directly as root, the password prompt comes after `INSTALL ON FRESH VM`. The wizard hides both entries and will not install if they do not match. Use a unique password or passphrase of 15–128 printable ASCII characters. Avoid `#`, `;`, and spaces at either end so the configuration readers preserve the password exactly. Save it in your password manager. Installs with piped input still generate a random password without prompting.
+
 If the installer reports existing managed files, units, or occupied ports, stop and investigate. If an install fails after starting, private configuration or certificate state can remain. Do not delete files or rerun the install to force it through; use the [recovery guidance](MAINTENANCE-RECOVERY.md) or return to a clean VM snapshot when appropriate.
 
 ### 2.3 Optional: see the setup questions or save sample configuration files
@@ -91,7 +93,7 @@ If the installer reports existing managed files, units, or occupied ports, stop 
 
 The wizard asks for a callsign, module letters and protocols, then shows your choices. For a practice run you can enter `URF123`, `A` and `M17`; `URF123` is an example, not a public allocation. When it asks **`Create private preview files?`**, answer **`no`** to exit without saving anything. Answer **`yes`** only if you want to inspect sample configuration files: the wizard writes them to a new local folder called `private-install-preview`. It does not compile or install the reflector, start services, or check that your radio or dashboard can be reached.
 
-The sample files are **not** used by the installer. To install, run `./setup.sh` again, choose an install type (1–4), and enter your actual settings. The installer generates a new admin password; don't try to log in with the sample password. Keep any sample files private and out of Git.
+The sample files are **not** used by the installer. To install, run `./setup.sh` again, choose an install type (1–4), and enter your actual settings. Choose your Admin password during installation; the sample password is only for the preview. Keep any sample files private and out of Git.
 
 ## 3. Sign in and verify
 
@@ -112,7 +114,7 @@ The sample files are **not** used by the installer. To install, run `./setup.sh`
 
    Open `http://127.0.0.1:8080/?show=admin`. With public HTTPS, use `https://YOUR-HOSTNAME/?show=admin` instead and verify that browser TLS is trusted. The SSH tunnel forwards **web TCP only**; it does not forward UDP radio traffic.
 
-3. On the VM, inspect `[Admin] User` and `Password` in `/usr/local/etc/urfd-ng/urfd.ini` using a local privileged editor or viewer. Store the generated password in your password manager. Do not print the INI into chat, open a support ticket with it, or expose it with a web server. Sign in; the native default username is `admin`. Credentials for hotspots, external networks and TCD are separate. Sign out on a shared computer.
+3. Sign in as `admin` with the password you chose during setup. If you installed with piped input, find the generated `[Admin]` password in the root-private `/usr/local/etc/urfd-ng/urfd.ini` using a local privileged editor or viewer. Do not paste the INI into chat, attach it to a support ticket, or expose it with a web server. Credentials for hotspots, external networks and TCD are separate. Sign out on a shared computer.
 
 4. Verify the reflector callsign, expected module letters, and at least one current Dashboard/Admin refresh. A working page with stale or empty live data can indicate a broken `/ws` connection. Use the configured origin, not a different hostname or a second proxy that strips WebSocket upgrade headers. An expired session or a reflector restart can require signing in again. After a timeout from a button that changes state, refresh the relevant list and check the saved/running state before trying again.
 

@@ -14,11 +14,11 @@ Keep public HTTP blocked while installing the default nginx package. Do not run 
 
 ## Wizard
 
-From a terminal in the repository root, run `./setup.sh` and choose private installation, public HTTPS only, public radio only, or both. The menu also lets you go through the setup questions without installing, save sample files, or exit. Only an installation choice can request `sudo`; a preview does not need administrator access. Nothing is installed until you review the summary and type `INSTALL ON FRESH VM`.
+From an unrecorded terminal in the repository root, run `./setup.sh` without `sudo` and choose private installation, public HTTPS only, public radio only, or both. The menu also lets you save sample files or exit. For interactive installations, choose and confirm your web Admin password before setup requests `sudo`. If you're logged in directly as root, the password prompt comes after `INSTALL ON FRESH VM`. Neither entry is displayed. Use a unique passphrase or password manager: 15–128 printable ASCII characters, no `#` or `;`, and no spaces at either end. This is separate from the Linux account password used by `sudo`. No installation begins until you review the summary and confirm it.
 
-Answer callsign as `URF` plus three letters/digits, modules as literal letters (e.g. `ABC` or `ABCDEFGHIJKLMNOPQRSTUVWXYZ`), and protocols as a comma-separated list. Supply valid P25/NXDN IDs if selected. Use your own authorized identifiers for public operation. Scripts can still use `sudo ./setup.sh --install` and the `--https` or `--public-radio` flags to skip the menu. With piped input and no flags the script still only offers to save sample files.
+Answer callsign as `URF` plus three letters/digits, modules as literal letters (e.g. `ABC` or `ABCDEFGHIJKLMNOPQRSTUVWXYZ`), and protocols as a comma-separated list. Supply valid P25/NXDN IDs if selected. Use your own authorized identifiers for public operation. For scripts that pipe the answers into setup, use `sudo ./setup.sh --install` and the `--https` or `--public-radio` flags as needed. Do not prepend `sudo` when entering answers in a terminal. With piped input and no flags the script still only offers to save sample files.
 
-To access the private dashboard: `ssh -N -L 8080:127.0.0.1:8080 USER@SERVER`, then open `http://127.0.0.1:8080/?show=admin`. Generated credentials are in the root-private `/usr/local/etc/urfd-ng/urfd.ini`; inspect them locally, never post them or copy them into logs.
+To access the private dashboard: `ssh -N -L 8080:127.0.0.1:8080 USER@SERVER`, then open `http://127.0.0.1:8080/?show=admin`. Sign in as `admin` with the password you chose. Installs with piped input still generate a random password without an extra prompt. The password is stored in the root-private `/usr/local/etc/urfd-ng/urfd.ini`; never post it or copy it into logs.
 
 ## Optional exposure
 

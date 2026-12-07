@@ -10,11 +10,11 @@ Optional procedure for private beta operators; the maintainer closed mandatory p
 - Keep unrelated radio ports closed. For initial M17, YSF and MMDVM tests, allow UDP 17000, 42000 and 62030 only from authorized test clients until configuration and authentication are verified. Never expose TCP 8080, 10101 or 10102; leave TCP 10100 closed when no transcoder is configured.
 
 ## Install
-Run from the extracted enhanced source root:
+Run from the extracted enhanced source root in an unrecorded terminal. Let setup request `sudo` itself:
 ```sh
-sudo ./setup.sh --install --https --public-radio
+./setup.sh --install --https --public-radio
 ```
-Supply the authorized identity, literal module letters (e.g. ABC), comma-separated protocols, hostname, certificate email and actual public IPv4. Confirm the fresh-VM prompt. Do not share generated credentials or private configuration output. MMDVM requires configured hotspot authentication; it is not automatically provisioned. No external bridges, transcoding or directory registration are automatically enabled.
+Choose and confirm a unique web Admin password. Supply the authorized identity, literal module letters (e.g. ABC), comma-separated protocols, hostname, certificate email and actual public IPv4. Confirm the fresh-VM prompt. Do not share credentials or private configuration output. MMDVM requires configured hotspot authentication; it is not automatically provisioned. No external bridges, transcoding or directory registration are automatically enabled.
 
 ## Evidence and pass/fail gates
 1. Record build elapsed time, peak RSS, RAM/swap/disk, exit status, exact source commit, and active state of urfd-ng, urf-review-web and urf-config-supervisor. Verify the root-private health report is healthy and activation is initially disabled.

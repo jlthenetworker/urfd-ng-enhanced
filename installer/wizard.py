@@ -1,19 +1,25 @@
 #!/usr/bin/env python3
 """URFD-NG Enhanced native installer. Run without options in a terminal to choose a setup type."""
 import argparse
+import getpass
 import hashlib
 import ipaddress
 import json
 import os
 from pathlib import Path
+import re
+import secrets
 import shutil
+import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import warnings
 from typing import NotRequired, TypedDict
-from configure import generate, PORTS
+from configure import generate, PORTS, validate_admin_password
 import https_setup as tls
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -170,15 +176,120 @@ def assert_fresh():
     for port in (8080,10101,10102):
         with socket.socket() as sock: sock.bind(('127.0.0.1',port))
 
-def install(options, https=None):
+def require_password_terminal():
+    if 'SUDO_UID' in os.environ:
+        raise RuntimeError('For hidden Admin password entry, run ./setup.sh without sudo from your login shell and let setup request elevation.')
+
+
+def choose_admin_password():
+    require_password_terminal()
+    print('Choose a unique password for the web Admin portal (user: admin). Typing is hidden.')
+    while True:
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('error', getpass.GetPassWarning)
+                password = getpass.getpass('New Admin password: ')
+                try:
+                    validate_admin_password(password)
+                except ValueError as exc:
+                    print(exc)
+                    continue
+                confirmation = getpass.getpass('Confirm Admin password: ')
+        except getpass.GetPassWarning:
+            raise RuntimeError('Cannot read the Admin password without echo; rerun from a working terminal.') from None
+        except (EOFError, KeyboardInterrupt):
+            raise RuntimeError('Admin password entry cancelled; nothing installed.') from None
+        if password == confirmation:
+            return password
+        print('Admin passwords do not match; try again.')
+
+
+def peer_uid(conn):
+    credentials = struct.Struct('3i')
+    return credentials.unpack(conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, credentials.size))[1]
+
+
+def elevate_install(args):
+    # sudo can record terminal input even when echo is disabled. Collect the
+    # password first, then send it to the root wizard over a local socket only.
+    password = choose_admin_password().encode('ascii')
+    name = 'urfd-admin-' + secrets.token_hex(16)
+    sudo = '/usr/bin/sudo'
+    command = [sudo, '--', '/usr/bin/python3', str(ROOT/'installer/wizard.py'),
+               *args, '--admin-password-socket', name]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
+        listener.bind('\0' + name)
+        listener.listen(1)
+        listener.settimeout(0.25)
+        print('Installation needs administrator access. sudo may ask for your system password.', flush=True)
+        try:
+            child = subprocess.Popen(command)
+        except FileNotFoundError:
+            raise RuntimeError('sudo is not installed; an administrator must run setup.sh') from None
+        with child:
+            try:
+                while child.poll() is None:
+                    try:
+                        peer, _ = listener.accept()
+                    except TimeoutError:
+                        continue
+                    with peer:
+                        if peer_uid(peer) != 0:
+                            continue
+                        peer.settimeout(5)
+                        peer.sendall(password)
+                        break
+                listener.close()
+                del password
+                return child.wait()
+            except KeyboardInterrupt:
+                listener.close()
+                # sudo relays process-sent SIGINT to the command. Remain attached
+                # while the installer stops, even if interrupted again.
+                try:
+                    child.send_signal(signal.SIGINT)
+                except PermissionError:
+                    print('Could not forward the interrupt; waiting for the installer to exit.', file=sys.stderr)
+                while True:
+                    try:
+                        return child.wait()
+                    except KeyboardInterrupt:
+                        continue
+
+
+def receive_admin_password(name):
+    uid = os.environ.get('SUDO_UID', '')
+    if os.geteuid() != 0 or not uid.isdecimal() or not int(uid) or not re.fullmatch(r'urfd-admin-[0-9a-f]{32}', name):
+        raise RuntimeError('Invalid Admin password handoff; rerun setup from your login shell.')
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as peer:
+            peer.settimeout(5)
+            peer.connect('\0' + name)
+            if peer_uid(peer) != int(uid):
+                raise RuntimeError('Wrong peer for the Admin password handoff; nothing installed.')
+            password = peer.recv(129).decode('ascii')
+        validate_admin_password(password)
+    except (OSError, ValueError):
+        raise RuntimeError('Admin password handoff failed; nothing installed.') from None
+    return password
+
+
+def install(options, https=None, *, admin_password_socket=None):
     assert_fresh()
     if https: tls.preflight(*https)
     if input('Type INSTALL ON FRESH VM to compile and install: ').strip()!='INSTALL ON FRESH VM':
         print('Cancelled; nothing installed.'); return
-    files = generate(**options)
     for proto in options['protocols']:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.bind((options.get('bind','127.0.0.1'), PORTS[proto]))
+    password = None
+    if admin_password_socket is not None:
+        password = receive_admin_password(admin_password_socket)
+    elif sys.stdin.isatty():
+        password = choose_admin_password()
+    chosen_password = password is not None
+    files = generate(**options, admin_password=password)
+    del password
     if https: tls.ensure_certbot(run)
     created=[]; started=[]
     def file(p,b,mode):
@@ -251,7 +362,11 @@ def install(options, https=None):
             print('[PASS] Dashboard and monitor healthy; activation remains disabled')
             if https: print('Public dashboard: https://'+https[0]+'/?show=admin')
             print('Use SSH forwarding: ssh -L 8080:127.0.0.1:8080 USER@SERVER')
-            print('Open http://127.0.0.1:8080/?show=admin; admin password is in root-private urfd.ini.')
+            print('Open http://127.0.0.1:8080/?show=admin and sign in as admin.')
+            if chosen_password:
+                print('Use the Admin password you chose during setup.')
+            else:
+                print('The generated Admin password is in root-private urfd.ini.')
         except BaseException:
             # Stop only our newly created units. Keep private generated data for investigation.
             for u in reversed(started): subprocess.run(['systemctl','disable','--now',u],timeout=120,check=False)
@@ -292,23 +407,24 @@ def main(argv: list[str] | None = None):
     p.add_argument('--mmdvm-default-module',help='startup module for new hotspots, or none (default: first enabled module)')
     p.add_argument('--require-hotspot-passwords',action='store_true',help='require passwords on the incoming MMDVM listener')
     p.add_argument('--output',type=Path,default=Path('private-install-preview'))
+    p.add_argument('--admin-password-socket',help=argparse.SUPPRESS)
     args = sys.argv[1:] if argv is None else argv
     if not args and sys.stdin.isatty():
         args = choose_setup_args()
         if args is None:
             print('Cancelled; no changes made.')
             return
-        if '--install' in args and os.geteuid() != 0:
-            # Only the selected install is elevated; the re-entry has explicit flags,
-            # so it will not display a second menu. Never send settings or secrets to sudo.
-            sudo = '/usr/bin/sudo'
-            print('Installation needs administrator access. sudo may ask for your system password.', flush=True)
-            try:
-                os.execv(sudo, [sudo, '--', '/usr/bin/python3', str(ROOT/'installer/wizard.py'), *args])
-            except FileNotFoundError:
-                raise RuntimeError('sudo is not installed; an administrator must run setup.sh') from None
+    a=p.parse_args(args)
+    if a.admin_password_socket is not None and (not a.install or os.geteuid() != 0):
+        p.error('Invalid installer handoff; run ./setup.sh without sudo from your login shell.')
+    if a.install and sys.stdin.isatty() and a.admin_password_socket is None:
+        require_password_terminal()
+        if os.geteuid() != 0:
+            rc = elevate_install(args)
+            if rc:
+                raise SystemExit(rc if rc > 0 else 128 - rc)
             return
-    a=p.parse_args(args); os.umask(0o077)
+    os.umask(0o077)
     print('Prerequisite packages (fresh VM only): '+PKGS)
     if a.install and a.https:
         print('HTTPS dependency: certbot will be installed if missing after you confirm (requires APT access).')
@@ -334,7 +450,7 @@ def main(argv: list[str] | None = None):
         print('MMDVM hotspot passwords:', 'required' if a.require_hotspot_passwords else 'not required; DMR ID lookup still required')
     print('Public radio listeners requested.' if a.public_radio else 'No public radio listeners.')
     print('No transcoder, directory registration, external bridges or activation.')
-    if a.install: install(options,https)
+    if a.install: install(options,https,admin_password_socket=a.admin_password_socket)
     else:
         if ask('Create private preview files? (yes/no)','no').lower()=='yes':
             preview(options,a.output)

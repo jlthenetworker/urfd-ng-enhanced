@@ -1,4 +1,5 @@
-import configparser, json, os, pathlib, subprocess, tempfile, unittest
+import configparser, getpass, io, json, os, pathlib, runpy, secrets, signal, subprocess, tempfile, unittest, warnings
+from unittest.mock import MagicMock, patch
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 
 def load_wizard():
@@ -57,6 +58,66 @@ class WizardTests(unittest.TestCase):
             self.assertEqual(r.returncode,0,r.stderr)
             c=configparser.ConfigParser();c.read(p/'urfd.ini')
             self.assertEqual(c['MMDVM']['AutoLinkModule'],'Z')
+    def test_interactive_install_saves_confirmed_admin_password_without_printing_it(self):
+        wizard=load_wizard()
+        chosen='Test only! percent%=abc'
+        files={}
+        generate=wizard.generate
+        def capture(**options):
+            files.update(generate(**options))
+            return files
+        terminal=io.StringIO('INSTALL ON FRESH VM\n')
+        terminal.isatty=lambda: True
+        out=io.StringIO()
+        with patch('sys.stdin',terminal), patch('sys.stdout',out), patch('sys.stderr',out), \
+                patch.dict(os.environ,{},clear=True), \
+                patch.object(wizard,'assert_fresh'), patch.object(wizard.socket,'socket'), \
+                patch.object(wizard,'generate',side_effect=capture), \
+                patch.object(wizard.tempfile,'TemporaryDirectory',side_effect=RuntimeError('stop before build')), \
+                patch('getpass.getpass',side_effect=['',chosen+'#',chosen+';',chosen,'does not match',chosen,chosen]) as hidden:
+            with self.assertRaisesRegex(RuntimeError,'stop before build'):
+                wizard.install({'callsign':'URF999','url':'http://localhost/','protocols':('M17',)})
+        with tempfile.TemporaryDirectory() as directory:
+            ini=pathlib.Path(directory)/'urfd.ini'
+            wizard.write_new(ini,files['urfd.ini'])
+            self.assertEqual(ini.stat().st_mode&0o777,0o600)
+            values=runpy.run_path(str(ROOT/'supervisor'/'activation-engine.py'))['values'](ini.read_bytes())
+        self.assertTrue(values[('Admin','Password')]==[chosen],'INI did not preserve the chosen Admin password')
+        self.assertEqual(values[('Admin','User')],['admin'])
+        self.assertEqual(hidden.call_count,7)
+        self.assertIn('do not match',out.getvalue())
+        self.assertNotIn(chosen,out.getvalue())
+    def test_interactive_install_refuses_password_input_if_echo_cannot_be_disabled(self):
+        wizard=load_wizard()
+        terminal=io.StringIO('INSTALL ON FRESH VM\n')
+        terminal.isatty=lambda: True
+        def unsafe_prompt(*args):
+            warnings.warn('echo unavailable',getpass.GetPassWarning)
+            self.fail('Password entry must stop before reading echoed input')
+        with patch('sys.stdin',terminal), patch.dict(os.environ,{},clear=True), patch.object(wizard,'assert_fresh'), \
+                patch.object(wizard,'generate') as generate, patch('getpass.getpass',side_effect=unsafe_prompt):
+            with self.assertRaisesRegex(RuntimeError,'Cannot read .* without echo'):
+                wizard.install({'protocols':()})
+        generate.assert_not_called()
+    def test_cancelled_interactive_install_does_not_ask_for_admin_password(self):
+        wizard=load_wizard()
+        terminal=io.StringIO('no\n')
+        terminal.isatty=lambda: True
+        with patch('sys.stdin',terminal), patch.object(wizard,'assert_fresh'), \
+                patch.object(wizard,'generate') as generate, patch('getpass.getpass') as hidden:
+            wizard.install({'protocols':()})
+        generate.assert_not_called()
+        hidden.assert_not_called()
+    def test_piped_install_still_generates_password_without_extra_input(self):
+        wizard=load_wizard()
+        with patch('sys.stdin',io.StringIO('INSTALL ON FRESH VM\n')), patch.object(wizard,'assert_fresh'), \
+                patch.object(wizard.socket,'socket'), patch('getpass.getpass') as hidden, \
+                patch('configure.secrets.token_hex',wraps=secrets.token_hex) as random, \
+                patch.object(wizard.tempfile,'TemporaryDirectory',side_effect=RuntimeError('stop before build')):
+            with self.assertRaisesRegex(RuntimeError,'stop before build'):
+                wizard.install({'callsign':'URF999','url':'http://localhost/','protocols':('M17',)})
+        random.assert_called_once_with(24)
+        hidden.assert_not_called()
     def test_certbot_setup_runs_only_after_confirming_an_https_install(self):
         from unittest.mock import patch
         wizard=load_wizard()
@@ -71,7 +132,8 @@ class WizardTests(unittest.TestCase):
                 def stop_before_build(*args, **kwargs):
                     steps.append('build')
                     raise RuntimeError('build intentionally stopped')
-                with patch('builtins.input', side_effect=confirm), patch.object(wizard,'assert_fresh'), \
+                with patch('builtins.input', side_effect=confirm), patch('sys.stdin',io.StringIO()), \
+                        patch.object(wizard,'assert_fresh'), \
                         patch.object(wizard.tls,'preflight'), patch.object(wizard,'generate',return_value={}), \
                         patch.object(wizard.tls,'ensure_certbot',side_effect=lambda run: steps.append('certbot')), \
                         patch.object(wizard.tempfile,'TemporaryDirectory',side_effect=stop_before_build):
@@ -91,6 +153,7 @@ class WizardTests(unittest.TestCase):
                 if public: answers+='8.8.4.4\n'
                 stream=StringIO(answers); stream.isatty=lambda: True
                 with patch('sys.stdin',stream),patch('sys.stdout',new_callable=StringIO) as output, \
+                        patch.dict(os.environ,{},clear=True), \
                         patch.object(wizard.os,'geteuid',return_value=0),patch.object(wizard,'assert_fresh'), \
                         patch.object(wizard,'install') as install:
                     wizard.main([])
@@ -108,17 +171,74 @@ class WizardTests(unittest.TestCase):
             with self.subTest(answers=answers):
                 stream=StringIO(answers); stream.isatty=lambda: True
                 with patch('sys.stdin',stream), patch('sys.stdout',new_callable=StringIO), \
+                        patch.dict(os.environ,{},clear=True), \
                         patch.object(wizard.os,'geteuid',return_value=1000), \
-                        patch.object(wizard.os,'execv') as escalate, patch.object(wizard,'assert_fresh') as preflight, \
+                        patch.object(wizard,'elevate_install',return_value=0) as escalate, patch.object(wizard,'assert_fresh') as preflight, \
                         patch.object(wizard,'install') as install, patch.object(wizard,'preview') as preview:
                     wizard.main([])
                 preflight.assert_not_called(); install.assert_not_called(); preview.assert_not_called()
                 if expected_flags:
-                    escalate.assert_called_once()
-                    command, args = escalate.call_args.args
-                    self.assertEqual(command,'/usr/bin/sudo')
-                    self.assertEqual(args[:3],['/usr/bin/sudo','--','/usr/bin/python3'])
-                    self.assertEqual(args[4:],expected_flags)
+                    escalate.assert_called_once_with(expected_flags)
                 else:
                     escalate.assert_not_called()
+    def test_direct_sudo_install_does_not_prompt_on_a_possibly_recorded_terminal(self):
+        wizard=load_wizard()
+        terminal=io.StringIO()
+        terminal.isatty=lambda: True
+        with patch('sys.stdin',terminal), patch.dict(os.environ,{'SUDO_UID':'1000'}), \
+                patch.object(wizard,'assert_fresh') as fresh, patch.object(wizard,'collect') as collect, \
+                patch('getpass.getpass') as hidden:
+            with self.assertRaisesRegex(RuntimeError,'without sudo'):
+                wizard.main(['--install'])
+        fresh.assert_not_called()
+        collect.assert_not_called()
+        hidden.assert_not_called()
+    def test_elevation_sends_admin_password_only_to_root_peer(self):
+        wizard=load_wizard()
+        chosen='Synthetic relay value!'
+        listener=MagicMock()
+        untrusted, root=MagicMock(), MagicMock()
+        listener.accept.side_effect=[(untrusted,None),(root,None)]
+        child=MagicMock()
+        child.poll.return_value=None
+        child.wait.return_value=0
+        with patch.object(wizard,'choose_admin_password',return_value=chosen), \
+                patch.object(wizard,'peer_uid',side_effect=[999,0]), \
+                patch.object(wizard.socket,'socket') as channel, \
+                patch.object(wizard.subprocess,'Popen',return_value=child) as sudo:
+            channel.return_value.__enter__.return_value=listener
+            self.assertEqual(wizard.elevate_install(['--install','--https']),0)
+        untrusted.sendall.assert_not_called()
+        root.sendall.assert_called_once_with(chosen.encode('ascii'))
+        command,=sudo.call_args.args
+        self.assertEqual(sudo.call_args.kwargs,{})
+        self.assertEqual(command[:3],['/usr/bin/sudo','--','/usr/bin/python3'])
+        self.assertEqual(command[4:7],['--install','--https','--admin-password-socket'])
+        self.assertNotIn(chosen,' '.join(command))
+    def test_interrupt_after_handoff_is_forwarded_and_child_is_waited_for(self):
+        wizard=load_wizard()
+        peer, child=MagicMock(), MagicMock()
+        child.poll.return_value=None
+        child.wait.side_effect=[KeyboardInterrupt(),KeyboardInterrupt(),130]
+        with patch.object(wizard,'choose_admin_password',return_value='Synthetic relay value!'), \
+                patch.object(wizard,'peer_uid',return_value=0), patch.object(wizard.socket,'socket') as channel, \
+                patch.object(wizard.subprocess,'Popen',return_value=child):
+            listener=channel.return_value.__enter__.return_value
+            listener.accept.return_value=(peer,None)
+            self.assertEqual(wizard.elevate_install(['--install']),130)
+        peer.sendall.assert_called_once()
+        child.send_signal.assert_called_once_with(signal.SIGINT)
+        self.assertEqual(child.wait.call_count,3)
+    def test_receive_admin_password_checks_sudo_caller_before_reading(self):
+        wizard=load_wizard()
+        name='urfd-admin-'+'0'*32
+        value=b'Synthetic relay value!'
+        with patch.dict(os.environ,{'SUDO_UID':'1000'}), patch.object(wizard.os,'geteuid',return_value=0), \
+                patch.object(wizard.socket,'socket') as channel, patch.object(wizard,'peer_uid',side_effect=[999,1000]):
+            peer=channel.return_value.__enter__.return_value
+            with self.assertRaisesRegex(RuntimeError,'Wrong peer'):
+                wizard.receive_admin_password(name)
+            peer.recv.assert_not_called()
+            peer.recv.return_value=value
+            self.assertTrue(wizard.receive_admin_password(name)==value.decode('ascii'))
 if __name__=='__main__': unittest.main(verbosity=2)
