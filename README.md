@@ -5,7 +5,8 @@ Enhanced digital voice reflector based on [jcmerg/urfd-ng](https://github.com/jc
 
 The native review installer targets fresh Ubuntu x86-64 hosts. A previous snapshot successfully compiled and started on Ubuntu 24.04 with 1 vCPU, approximately 1 GiB RAM and 2.5 GiB swap (6m33s build, peak individual process RSS about 663 MiB).
 
-- [Installation guide](docs/INSTALL-ENHANCED.md)
+- [Installation guide](docs/URFD-NG-Enhanced-Operator-Guide.pdf
+)
 
 
 
