@@ -7,7 +7,7 @@ The native review installer targets fresh Ubuntu x86-64 hosts. A previous snapsh
 
 I initially built the customization to the admin portal for some of my needs. This was never intended to be a supported public release. If you would like to explore this version of URFD-NG with the enhanced admin portal, feel free to check out the installation guide.
 
-- [Installation guide](docs/URFD-NG-Enhanced-Operator-Guide.pdf
+- [Installation guide](docs/INSTALL-ENHANCED.md
 )
 
 I will not be able to provide full time support. If you would like to report a bug, feel free to submit it under Issues.
