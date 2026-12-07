@@ -57,6 +57,29 @@ class WizardTests(unittest.TestCase):
             self.assertEqual(r.returncode,0,r.stderr)
             c=configparser.ConfigParser();c.read(p/'urfd.ini')
             self.assertEqual(c['MMDVM']['AutoLinkModule'],'Z')
+    def test_certbot_setup_runs_only_after_confirming_an_https_install(self):
+        from unittest.mock import patch
+        wizard=load_wizard()
+        https=('reflector.example.com','operator@example.com')
+        for tls, confirmation, expected in ((https,'no',[]), (https,'INSTALL ON FRESH VM',['confirm','certbot','build']),
+                                            (None,'INSTALL ON FRESH VM',['confirm','build'])):
+            with self.subTest(https=bool(tls),confirmation=confirmation):
+                steps=[]
+                def confirm(_):
+                    if confirmation=='INSTALL ON FRESH VM': steps.append('confirm')
+                    return confirmation
+                def stop_before_build(*args, **kwargs):
+                    steps.append('build')
+                    raise RuntimeError('build intentionally stopped')
+                with patch('builtins.input', side_effect=confirm), patch.object(wizard,'assert_fresh'), \
+                        patch.object(wizard.tls,'preflight'), patch.object(wizard,'generate',return_value={}), \
+                        patch.object(wizard.tls,'ensure_certbot',side_effect=lambda run: steps.append('certbot')), \
+                        patch.object(wizard.tempfile,'TemporaryDirectory',side_effect=stop_before_build):
+                    if confirmation=='no': wizard.install({'protocols':()},tls)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError,'build intentionally stopped'):
+                            wizard.install({'protocols':()},tls)
+                self.assertEqual(steps,expected)
     def test_interactive_install_menu_dispatch(self):
         from unittest.mock import patch
         from io import StringIO
@@ -76,6 +99,7 @@ class WizardTests(unittest.TestCase):
                 self.assertEqual(bool(tls),https)
                 self.assertEqual(options.get('bind')=='0.0.0.0',public)
                 self.assertIn('Choose',output.getvalue())
+                self.assertEqual('HTTPS dependency: certbot' in output.getvalue(),https)
     def test_menu_elevates_only_after_install_selection(self):
         from unittest.mock import patch
         from io import StringIO

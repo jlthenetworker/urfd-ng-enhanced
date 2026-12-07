@@ -2,7 +2,7 @@
 
 Set up the reflector, configure the Admin portal, and run a native installation on Ubuntu Server 24.04. Use this guide for a fresh native installation, not for upgrading an existing reflector or migrating from upstream URFD, XLX, or Docker.
 
-**Source revision:** [`08bb60cd67d9`](https://github.com/jlthenetworker/urfd-ng-enhanced/commit/08bb60cd67d983102f7e9d3e61412fe4b6d63d32).
+Use the guide from the same branch, tag, or release bundle as your installer; setup behavior can differ across revisions.
 
 ## Start here
 
@@ -56,7 +56,9 @@ sudo apt install -y build-essential nlohmann-json3-dev libcurl4-gnutls-dev libop
 sudo systemctl disable --now nginx
 ```
 
-If you intend to use **public HTTPS**, also install `certbot`, point the public DNS **A** record at this host, and make TCP 80 and 443 reachable before the HTTPS installer starts certificate validation. Do not publish a stale AAAA record. Have a certificate contact email ready. The enhanced installer uses its own nginx service; do not re-enable Ubuntu's default nginx service for this setup.
+For **2. Public HTTPS dashboard only** or **4. Public HTTPS dashboard and public radio**, setup installs `certbot` from the server's configured APT repositories if it is missing. This happens only after you confirm installation and requires working APT access. Setup reuses the standard APT installation and stops if it detects an incompatible Certbot installation, rather than adding a second copy. Private and public-radio-only installs and sample-only runs do not install Certbot. If another setup step fails later, the OS package stays installed.
+
+For public HTTPS, point the public DNS **A** record at this host and make TCP 80 and 443 reachable before certificate validation. Do not publish a stale AAAA record. Have a certificate contact email ready. The enhanced installer uses its own nginx service; do not re-enable Ubuntu's default nginx service for this setup.
 
 ### 2.2 Install with the exposure you chose
 
