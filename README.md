@@ -15,6 +15,20 @@ I will not be able to provide full time support. If you would like to report a b
 - Jake, N9KRG
 <img width="2836" height="1414" alt="image" src="https://github.com/user-attachments/assets/f95b7003-51d1-4443-b096-b021eb2549f2" />
 
+<img width="2896" height="1418" alt="image" src="https://github.com/user-attachments/assets/434d7b84-7bfe-419c-8eeb-b2e0644edbba" />
+
+<img width="2906" height="890" alt="image" src="https://github.com/user-attachments/assets/66ecbc8d-d774-4e0a-ad96-925bcd08f7a2" />
+
+<img width="2914" height="916" alt="image" src="https://github.com/user-attachments/assets/8e5b55e5-66f1-406c-b931-c9bca627faa6" />
+
+<img width="2908" height="1118" alt="image" src="https://github.com/user-attachments/assets/1f316968-8635-499c-a1fe-6ea6d9daad4e" />
+
+<img width="2884" height="1414" alt="image" src="https://github.com/user-attachments/assets/42c73fc7-b893-4843-bb2f-0396f1c0d763" />
+
+
+
+
+
 
 
 
