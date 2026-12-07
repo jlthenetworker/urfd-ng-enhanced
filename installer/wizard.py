@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 11D experimental native installer. Default is a private preview only."""
+"""URFD-NG Enhanced native installer. Run without options in a terminal to choose a setup type."""
 import argparse
 import hashlib
 import ipaddress
@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import NotRequired, TypedDict
 from configure import generate, PORTS
 import https_setup as tls
 
@@ -86,19 +87,48 @@ def ask(label, default=''):
     answer = input(f'{label}' + (f' [{default}]' if default else '') + ': ').strip()
     return answer or default
 
-def collect():
-    print('\nURFD-NG Enhanced — private native installation wizard (development)')
-    print('No production migration. Radio listeners are private unless --public-radio is selected; dashboard access is private unless --https is selected.')
+class InstallOptions(TypedDict):
+    callsign: str
+    url: str
+    modules: str
+    protocols: tuple[str, ...]
+    p25_id: int | None
+    nxdn_id: int | None
+    mmdvm_default_module: str | None
+    mmdvm_require_auth: bool
+    bind: NotRequired[str]
+    external: NotRequired[str]
+
+
+def collect(mmdvm_default_module: str | None = None, mmdvm_require_auth: bool = False) -> InstallOptions:
+    print('\nURFD-NG Enhanced — native installation wizard')
+    print('Fresh installations only. The setup type controls whether radio and the dashboard are reachable from other hosts.')
     while True:
         call = ask('Reflector identity (URF + three letters/digits)').upper()
         modules = ask('Enabled modules A–Z', 'A').upper()
         print('Available protocols: ' + ', '.join(PORTS))
         protocols = tuple(x.strip() for x in ask('Comma-separated protocols', 'M17').split(','))
         try:
-            ids = {p.lower()+'_id': int(ask(p+' reflector ID')) for p in ('P25','NXDN') if p in protocols}
-            options = dict(callsign=call,url='http://127.0.0.1:8080/',modules=modules,protocols=protocols,**ids)
+            options = InstallOptions(callsign=call,url='http://127.0.0.1:8080/',modules=modules,protocols=protocols,
+                                     p25_id=int(ask('P25 reflector ID')) if 'P25' in protocols else None,
+                                     nxdn_id=int(ask('NXDN reflector ID')) if 'NXDN' in protocols else None,
+                                     mmdvm_default_module=mmdvm_default_module,mmdvm_require_auth=mmdvm_require_auth)
             # Validate without displaying or persisting any generated credentials.
             generate(**options)
+            if 'MMDVM' in protocols and mmdvm_default_module is None:
+                # Keep existing stdin-driven installations compatible. Use the flag for scripted overrides.
+                chosen = modules[0]
+                if sys.stdin.isatty():
+                    while True:
+                        reply = ask(f'Default module for new MMDVM hotspots ({modules} or none)', chosen)
+                        if reply.lower() == 'none':
+                            chosen = 'none'
+                            break
+                        if len(reply) == 1 and reply.upper() in modules:
+                            chosen = reply.upper()
+                            break
+                        print(f'Choose one of {modules} or none.')
+                options['mmdvm_default_module'] = chosen
             return options
         except ValueError as exc:
             print('Invalid selection:', exc)
@@ -124,7 +154,7 @@ def run(*args, **kw):
     return subprocess.run(args, check=True, timeout=kw.pop('timeout',120), **kw)
 
 def assert_fresh():
-    if os.geteuid()!=0: raise RuntimeError('Experimental install requires root')
+    if os.geteuid()!=0: raise RuntimeError('Native installation requires administrator access')
     osinfo = Path('/etc/os-release').read_text()
     if 'ID=ubuntu\n' not in osinfo and 'ID="ubuntu"\n' not in osinfo: raise RuntimeError('Fresh Ubuntu VM only')
     if not Path('/run/systemd/system').is_dir(): raise RuntimeError('Running systemd required')
@@ -232,16 +262,55 @@ def install(options, https=None):
             print('Installation failed. Newly created configuration/state retained privately for diagnosis; no automatic retry. HTTPS certificates, ACME directories and Certbot timer may remain.',file=sys.stderr)
             raise
 
-def main():
+def choose_setup_args() -> list[str] | None:
+    choices = {
+        '1': ('Private install (dashboard and radio on this server only)', ['--install']),
+        '2': ('Public HTTPS dashboard only (radio stays private)', ['--install', '--https']),
+        '3': ('Public radio only (dashboard stays private)', ['--install', '--public-radio']),
+        '4': ('Public HTTPS dashboard and public radio', ['--install', '--https', '--public-radio']),
+        '5': ('See the setup questions or save sample files (no installation)', []),
+    }
+    print('Choose how to set up URFD-NG Enhanced:')
+    for number, (description, _) in choices.items():
+        print(f'  {number}. {description}')
+    print('  0. Exit without changes')
+    while True:
+        reply = ask('Choose a setup type', '0')
+        if reply == '0':
+            return None
+        if reply in choices:
+            return choices[reply][1]
+        print('Choose a number from 0 through 5.')
+
+
+def main(argv: list[str] | None = None):
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--install',action='store_true',help='experimental install on disposable Ubuntu VM only')
+    p.add_argument('--install',action='store_true',help='install on a fresh Ubuntu VM')
     p.add_argument('--https',action='store_true',help='optional public HTTPS dashboard; requires DNS and certbot for install')
-    p.add_argument('--public-radio',action='store_true',help='experimental public IPv4 radio listeners; explicit external address required')
+    p.add_argument('--public-radio',action='store_true',help='enable public IPv4 radio listeners; explicit external address required')
+    p.add_argument('--mmdvm-default-module',help='startup module for new hotspots, or none (default: first enabled module)')
+    p.add_argument('--require-hotspot-passwords',action='store_true',help='require passwords on the incoming MMDVM listener')
     p.add_argument('--output',type=Path,default=Path('private-install-preview'))
-    a=p.parse_args(); os.umask(0o077)
+    args = sys.argv[1:] if argv is None else argv
+    if not args and sys.stdin.isatty():
+        args = choose_setup_args()
+        if args is None:
+            print('Cancelled; no changes made.')
+            return
+        if '--install' in args and os.geteuid() != 0:
+            # Only the selected install is elevated; the re-entry has explicit flags,
+            # so it will not display a second menu. Never send settings or secrets to sudo.
+            sudo = '/usr/bin/sudo'
+            print('Installation needs administrator access. sudo may ask for your system password.', flush=True)
+            try:
+                os.execv(sudo, [sudo, '--', '/usr/bin/python3', str(ROOT/'installer/wizard.py'), *args])
+            except FileNotFoundError:
+                raise RuntimeError('sudo is not installed; an administrator must run setup.sh') from None
+            return
+    a=p.parse_args(args); os.umask(0o077)
     print('Prerequisite packages (fresh VM only): '+PKGS)
     if a.install: assert_fresh()
-    options=collect()
+    options=collect(a.mmdvm_default_module,a.require_hotspot_passwords)
     https=None
     if a.https:
         host=ask('Public DNS hostname').lower(); email=ask('Certificate contact email')
@@ -255,8 +324,11 @@ def main():
         options.update(bind='0.0.0.0', external=str(external))
         generate(**options)
         print('Public UDP ports (allow only selected protocols in your cloud firewall): '+', '.join(str(PORTS[x]) for x in options['protocols']))
-        print('MMDVM authentication remains required; configure individual users before connecting DMR hotspots.')
     print('Review:',options['callsign'], 'modules='+options['modules'], 'protocols='+','.join(options['protocols']))
+    if 'MMDVM' in options['protocols']:
+        module = options['mmdvm_default_module']
+        print('MMDVM startup module:', 'none (start unlinked)' if module == 'none' else module)
+        print('MMDVM hotspot passwords:', 'required' if a.require_hotspot_passwords else 'not required; DMR ID lookup still required')
     print('Public radio listeners requested.' if a.public_radio else 'No public radio listeners.')
     print('No transcoder, directory registration, external bridges or activation.')
     if a.install: install(options,https)

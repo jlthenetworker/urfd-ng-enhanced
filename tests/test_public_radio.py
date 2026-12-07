@@ -14,7 +14,8 @@ class PublicRadioTests(unittest.TestCase):
         r,s=self.preview('8.8.4.4');self.assertEqual(r.returncode,0,r.stderr)
         c=configparser.ConfigParser();c.read_string(s)
         self.assertEqual(c['IP Addresses']['IPv4Binding'],'0.0.0.0');self.assertEqual(c['IP Addresses']['IPv4External'],'8.8.4.4')
-        self.assertEqual(c['Admin']['BindingAddress'],'127.0.0.1');self.assertEqual(c['WebSocket']['BindingAddress'],'127.0.0.1');self.assertEqual(c['MMDVM']['RequireAuth'],'true')
+        self.assertEqual(c['Admin']['BindingAddress'],'127.0.0.1');self.assertEqual(c['WebSocket']['BindingAddress'],'127.0.0.1');self.assertEqual(c['MMDVM']['RequireAuth'],'false')
+        self.assertEqual(c['MMDVM']['AutoLinkModule'],'A')
         self.assertEqual(c['CallingHome']['Enable'],'false');self.assertEqual(c['Transcoder']['Port'],'0');self.assertNotIn(c['Admin']['Password'],r.stdout+r.stderr)
     def test_invalid_external(self):
         for addr in ('127.0.0.1','10.0.0.1','224.0.0.1','0.0.0.0','not-an-ip'):

@@ -49,8 +49,8 @@ struct SJsonKeys {
 	struct XLXPEER { const std::string enable, port, peercallsign; }
 	xlxpeer { "bmEnable", "bmPort", "bmPeerCallsign" };
 
-	struct MMDVM { const std::string port, fallbackdmrid, enable, requireauth, dynamictimeout; }
-	mmdvm { "MMDVMPort", "mmdvmFallbackDmrId", "MMDVMEnable", "mmdvmRequireAuth", "mmdvmDynamicTimeout" };
+	struct MMDVM { const std::string port, fallbackdmrid, enable, requireauth, dynamictimeout, autolinkmod; }
+	mmdvm { "MMDVMPort", "mmdvmFallbackDmrId", "MMDVMEnable", "mmdvmRequireAuth", "mmdvmDynamicTimeout", "mmdvmAutoLinkModule" };
 
 	struct NAMES { const std::string callsign, bootstrap, url, email, country, sponsor; }
 	names { "Callsign", "bootstrap", "DashboardUrl", "SysopEmail", "Country", "Sponsor" };

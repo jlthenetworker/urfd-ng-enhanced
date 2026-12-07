@@ -61,6 +61,7 @@ bool CDmrmmdvmProtocol::Initialize(const char *type, const EProtocol ptype, cons
 {
 	// optional, 0 or left out drops callers without a DMR ID
 	m_DefaultId = g_Configure.Contains(g_Keys.mmdvm.fallbackdmrid) ? g_Configure.GetUnsigned(g_Keys.mmdvm.fallbackdmrid) : 0;
+	m_AutoLinkModule = g_Configure.GetAutolinkModule(g_Keys.mmdvm.autolinkmod);
 	// RequireAuth defaults to true; only disabled when explicitly set to false
 	m_RequireAuth = !g_Configure.GetData().contains(g_Keys.mmdvm.requireauth) || g_Configure.GetBoolean(g_Keys.mmdvm.requireauth);
 	LoadDynamicTimeout();
@@ -214,7 +215,7 @@ void CDmrmmdvmProtocol::Task(void)
 			std::cout << "MMDVM: auth from " << Callsign << " at " << Ip << std::endl;
 
 			// verify authentication
-			bool authOk = m_RequireAuth ? VerifyAuthHash(rawDmrId, Ip, Buffer.data() + 8) : true;
+			const bool authOk = VerifyAuthHash(rawDmrId, Ip, Buffer.data() + 8);
 
 			if (authOk && g_GateKeeper.MayLink(Callsign, Ip, EProtocol::dmrmmdvm))
 			{
@@ -247,6 +248,24 @@ void CDmrmmdvmProtocol::Task(void)
 						std::cout << "MMDVM: replacing stale " << stale->GetCallsign() << " at " << stale->GetIp() << " with " << Ip << std::endl;
 						newClient->CopySlots(*static_cast<CDmrmmdvmClient*>(stale.get()));
 						clients->RemoveClient(stale);
+					}
+					else
+					{
+						const char mod = m_AutoLinkModule;
+						if (mod != ' ' && g_Reflector.MayLinkModule(mod, EProtocol::dmrmmdvm))
+						{
+							// Incoming group calls also use outbound link bookings. Do not
+							// choose a return TG that would send the reply to another module.
+							const uint32_t candidates[] = {9, ModuleToDmrDestId(mod), uint32_t(mod - 'A' + 4001)};
+							const auto tg = std::find_if(std::begin(candidates), std::end(candidates), [this, mod](uint32_t candidate) {
+								const char target = CallTGToModule(candidate);
+								return target == ' ' || target == mod;
+							});
+							if (tg != std::end(candidates))
+								newClient->SetSlotDynamic(DMR_SLOT2, mod, *tg);
+							else
+								std::cout << "MMDVM: startup module " << mod << " has no unambiguous return talkgroup; starting unlinked" << std::endl;
+						}
 					}
 					clients->AddClient(newClient);
 				}
@@ -2013,7 +2032,14 @@ bool CDmrmmdvmProtocol::VerifyAuthHash(uint32_t rawDmrId, const CIp &Ip, const u
 		return false;
 	}
 	uint32_t salt = it->second.salt;
+	const bool expired = std::chrono::duration_cast<std::chrono::seconds>(
+		std::chrono::steady_clock::now() - it->second.created).count() > MMDVM_AUTH_TIMEOUT;
 	m_PendingAuth.erase(it);
+	if (expired)
+		return false;
+	// Open hotspot access skips the password check, not the normal login exchange.
+	if (!m_RequireAuth)
+		return true;
 
 	// resolve base ID and find password
 	uint32_t baseId = ResolveBaseId(rawDmrId);
