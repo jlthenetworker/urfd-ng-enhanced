@@ -179,6 +179,7 @@ def install(options, https=None):
     for proto in options['protocols']:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.bind((options.get('bind','127.0.0.1'), PORTS[proto]))
+    if https: tls.ensure_certbot(run)
     created=[]; started=[]
     def file(p,b,mode):
         write_new(p,b,mode); created.append(p)
@@ -309,6 +310,8 @@ def main(argv: list[str] | None = None):
             return
     a=p.parse_args(args); os.umask(0o077)
     print('Prerequisite packages (fresh VM only): '+PKGS)
+    if a.install and a.https:
+        print('HTTPS dependency: certbot will be installed if missing after you confirm (requires APT access).')
     if a.install: assert_fresh()
     options=collect(a.mmdvm_default_module,a.require_hotspot_passwords)
     https=None

@@ -1,5 +1,5 @@
 import pathlib,sys,tempfile,subprocess,unittest,configparser
-from unittest.mock import Mock
+from unittest.mock import Mock, call, patch
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'installer'))
 import https_setup as tls
@@ -10,6 +10,47 @@ class HttpsTests(unittest.TestCase):
         for host in ('localhost','127.0.0.1','bad;name.example.com','*.example.com','a..example.com','-a.example.com'):
             with self.assertRaises(ValueError):tls.validate(host,'operator@example.com')
         with self.assertRaises(ValueError):tls.validate('reflector.example.com','--bad')
+    def test_installs_missing_certbot_using_apt(self):
+        run=Mock()
+        with patch('shutil.which',side_effect=[None,None,'/usr/bin/certbot']), patch('os.path.lexists',return_value=False), \
+                patch('os.path.islink',return_value=False):
+            tls.ensure_certbot(run)
+        self.assertEqual(run.call_args_list,[call('/usr/bin/apt-get','update',timeout=300,umask=0o022),
+                                            call('/usr/bin/apt-get','install','-y','certbot',timeout=600,umask=0o022)])
+    def test_existing_certbot_skips_apt(self):
+        run=Mock()
+        with patch('shutil.which',return_value='/usr/bin/certbot'), patch('os.path.islink',return_value=False):
+            tls.ensure_certbot(run)
+        run.assert_not_called()
+    def test_existing_snap_certbot_outside_path_does_not_install_another_copy(self):
+        run=Mock()
+        with patch('shutil.which',return_value=None), \
+                patch('os.path.lexists',side_effect=lambda p: str(p)=='/snap/bin/certbot'), \
+                self.assertRaisesRegex(RuntimeError,'will not install a second copy'):
+            tls.ensure_certbot(run)
+        run.assert_not_called()
+    def test_snap_symlink_at_apt_path_is_not_reused(self):
+        run=Mock()
+        with patch('shutil.which',return_value='/usr/bin/certbot'), patch('os.path.islink',return_value=True), \
+                self.assertRaisesRegex(RuntimeError,'will not install a second copy'):
+            tls.ensure_certbot(run)
+        run.assert_not_called()
+    def test_apt_success_without_executable_is_rejected(self):
+        run=Mock()
+        with patch('shutil.which',return_value=None), patch('os.path.lexists',return_value=False), \
+                self.assertRaisesRegex(RuntimeError,'APT completed, but /usr/bin/certbot is unavailable'):
+            tls.ensure_certbot(run)
+        self.assertEqual(run.call_count,2)
+    def test_failed_apt_stops_certificate_setup(self):
+        run=Mock(side_effect=subprocess.CalledProcessError(100,['apt-get','update']))
+        with patch('shutil.which',return_value=None), patch('os.path.lexists',return_value=False), \
+                self.assertRaisesRegex(RuntimeError,'Could not install certbot'):
+            tls.ensure_certbot(run)
+        run.assert_called_once_with('/usr/bin/apt-get','update',timeout=300,umask=0o022)
+    def test_https_preflight_can_check_inputs_before_certbot_is_installed(self):
+        with patch('shutil.which',return_value=None), patch('socket.getaddrinfo',return_value=[object()]), \
+                patch('socket.socket'), patch('os.path.lexists',return_value=False):
+            tls.preflight('reflector.example.com','operator@example.com')
     def test_bootstrap(self):
         s=tls.nginx_config(w.NGINX,'reflector.example.com')
         self.assertIn('listen 80;',s);self.assertIn('return 404;',s);self.assertNotIn('listen 443',s)
@@ -22,6 +63,7 @@ class HttpsTests(unittest.TestCase):
         self.assertEqual(s.count('{'),s.count('}'))
     def test_issuance(self):
         r=Mock();tls.issue('reflector.example.com','operator@example.com',r)
+        self.assertEqual(r.call_args.args[0],'/usr/bin/certbot')
         self.assertIn('--webroot',r.call_args.args);self.assertNotIn('--standalone',r.call_args.args)
         self.assertEqual(r.call_args.args[-1],'reflector.example.com')
     def test_hook(self):
