@@ -538,7 +538,7 @@ else if (command == "service_restart")
 {
     std::cout << "Admin: reflector restart requested" << std::endl;
 
-    if (kill(getpid(), SIGTERM) != 0)
+    if (kill(getpid(), SIGUSR1) != 0)
         return {{"status", "error"}, {"message", "Restart signal failed"}};
 
     return {{"status", "ok"}, {"message", "Reflector restart requested"}};

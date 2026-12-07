@@ -19,6 +19,7 @@
 #include <sys/stat.h>
 #include <signal.h>
 #include <pthread.h>
+#include <sysexits.h>
 
 #include "Global.h"
 #include "LogBuffer.h"
@@ -56,7 +57,7 @@ int main(int argc, char *argv[])
 	// system lacks it the fallback in TCSocket.cpp and SvxAudio.cpp makes it 0
 	signal(SIGPIPE, SIG_IGN);
 
-	// Block SIGHUP/SIGTERM/SIGINT before any thread starts, so every thread inherits
+	// Block SIGHUP/SIGTERM/SIGINT/SIGUSR1 before any thread starts, so every thread inherits
 	// the mask and only sigwait in main sees them. Blocked only after the start, the
 	// threads kept SIGHUP's default action, and one arriving while main was not in
 	// sigwait (a second SIGHUP during a reload) ended urfd.
@@ -65,6 +66,7 @@ int main(int argc, char *argv[])
 	sigaddset(&waitset, SIGHUP);
 	sigaddset(&waitset, SIGTERM);
 	sigaddset(&waitset, SIGINT);
+	sigaddset(&waitset, SIGUSR1);
 	pthread_sigmask(SIG_BLOCK, &waitset, nullptr);
 
 	// the plugins of [Plugins] are loaded by the first ReadData
@@ -115,7 +117,8 @@ int main(int argc, char *argv[])
 	ofs << getpid() << std::endl;
 	ofs.close();
 
-	// main loop: reload config on SIGHUP, exit on SIGTERM/SIGINT
+	// Reload on SIGHUP, stop on SIGTERM/SIGINT, request service restart on SIGUSR1.
+	int exitStatus = EXIT_SUCCESS;
 	int sig;
 	while (true)
 	{
@@ -134,6 +137,10 @@ int main(int argc, char *argv[])
 		}
 		else
 		{
+			// Keep the normal shutdown path, but let Restart=on-failure
+			// distinguish a requested restart from a clean stop.
+			if (sig == SIGUSR1)
+				exitStatus = EX_TEMPFAIL;
 			std::cout << "Signal " << sig << " received, shutting down..." << std::endl;
 			break;
 		}
@@ -148,7 +155,7 @@ int main(int argc, char *argv[])
 	CCurlGet::GlobalCleanup();
 
 	// done
-	return EXIT_SUCCESS;
+	return exitStatus;
 }
 
 #else  // UTILITY is defined

@@ -31,6 +31,10 @@ def wait_for(fn, message, timeout=120):
         time.sleep(.5)
     raise RuntimeError(message)
 
+def reflector_pid():
+    return int(subprocess.check_output(
+        ['systemctl','show','urfd-ng.service','-p','MainPID','--value'],text=True,timeout=5))
+
 def main():
     require(os.geteuid()==0 and os.environ.get('GITHUB_ACTIONS')=='true' and
             os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted','Disposable hosted runner only')
@@ -40,7 +44,6 @@ def main():
     require(not any(os.path.lexists(p) for p in (MARKER,DRAFT,QUEUE,JOURNAL)),'Unexpected transaction state')
     cfg=configparser.ConfigParser(interpolation=None)
     cfg.read_string(original.decode())
-    control('enable')
     try:
         with sync_playwright() as p:
             browser=p.chromium.launch(headless=True,args=['--no-sandbox'])
@@ -84,6 +87,28 @@ def main():
                 if accept[0]: d.accept()
                 else: d.dismiss()
             page.on('dialog',on_dialog)
+
+            # The legacy button restarts the saved INI even when activation is disarmed.
+            previous_pid=reflector_pid()
+            require(previous_pid>1,'Reflector has no active PID before legacy restart')
+            page.get_by_role('button',name='Restart URFD-NG',exact=True).click()
+            require(any('ALL connected users will be disconnected' in message for message in dialogs),
+                    'Legacy restart did not prompt for confirmation')
+            def legacy_restart_healthy():
+                pid=reflector_pid()
+                if pid<=1 or pid==previous_pid:return False
+                health=json.loads((STATE/'health.json').read_text())
+                return health['pid']==pid and health['healthy'] is True and health['activation_enabled'] is False
+            wait_for(legacy_restart_healthy,'Legacy restart did not return with a new healthy PID',timeout=60)
+            require(INI.read_bytes()==original and not any(os.path.lexists(p) for p in (MARKER,DRAFT,QUEUE,JOURNAL)),
+                    'Legacy restart changed saved configuration or activation state')
+            page.wait_for_function('window.URF && URF.state.connected',timeout=60000)
+            expect(login).to_be_visible()
+            sign_in(cfg['Admin']['Password'])
+            expect(content).to_be_visible()
+            print('[PASS] Legacy dashboard restart replaced the reflector PID and restored authenticated service',flush=True)
+
+            control('enable')
             def history_count():
                 return len(json.loads(HISTORY.read_text())) if HISTORY.exists() else 0
             def change(add):
@@ -137,7 +162,7 @@ def main():
             browser.close()
     finally:
         # On failure leave pending transactions intact for diagnosis; runner is disposable.
-        if not QUEUE.exists() and not JOURNAL.exists():
+        if MARKER.exists() and not QUEUE.exists() and not JOURNAL.exists():
             control('disable')
     require(not MARKER.exists() and not DRAFT.exists(),'Unexpected remaining authorization or draft')
     wait_for(lambda: json.loads((STATE/'health.json').read_text()).get('healthy') is True and
