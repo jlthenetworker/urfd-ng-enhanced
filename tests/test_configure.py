@@ -17,7 +17,27 @@ class ConfigTests(unittest.TestCase):
     def test_tc(self):
         f=self.gen(modules='ABC',tc_modules='BC',sessions=2); c=parse(f['urfd.ini']); t=parse('[TCD]\n'+f['tcd.ini']); self.assertEqual(c['Transcoder']['Password'],t['TCD']['Password']); self.assertNotEqual(c['Admin']['Password'],t['TCD']['Password']); self.assertEqual(engine.required_tc_sessions(f['urfd.ini'].encode(),json.loads(f['health-policy.json'])),2)
     def test_multimode(self):
-        f=self.gen(protocols=('M17','P25','NXDN','YSF','MMDVM'),p25_id=123,nxdn_id=123); c=parse(f['urfd.ini']); self.assertEqual(c['MMDVM']['RequireAuth'],'true'); self.assertEqual(len(engine.endpoints(f['urfd.ini'].encode())[0]),7)
+        f=self.gen(protocols=('M17','P25','NXDN','YSF','MMDVM'),p25_id=123,nxdn_id=123); c=parse(f['urfd.ini']); self.assertEqual(c['MMDVM']['RequireAuth'],'false'); self.assertEqual(len(engine.endpoints(f['urfd.ini'].encode())[0]),7)
+        self.assertEqual(c['MMDVM']['AutoLinkModule'],'A')
+    def test_hotspot_module_choice_and_password_opt_in(self):
+        c=parse(self.gen(modules='BZ',protocols=('M17','MMDVM'),mmdvm_default_module='Z',mmdvm_require_auth=True)['urfd.ini'])
+        self.assertEqual(c['MMDVM']['AutoLinkModule'],'Z')
+        self.assertTrue(c['MMDVM'].getboolean('RequireAuth'))
+        self.assertTrue(c['Admin'].getboolean('Enable'))
+        self.assertEqual(c['Admin']['BindingAddress'],'127.0.0.1')
+    def test_hotspot_can_start_unlinked(self):
+        c=parse(self.gen(protocols=('MMDVM',),mmdvm_default_module='none')['urfd.ini'])
+        self.assertNotIn('AutoLinkModule',c['MMDVM'])
+    def test_hotspot_defaults_to_first_entered_module(self):
+        c=parse(self.gen(modules='ZA',protocols=('MMDVM',))['urfd.ini'])
+        self.assertEqual(c['Modules']['Modules'],'AZ')
+        self.assertEqual(c['MMDVM']['AutoLinkModule'],'Z')
+    def test_invalid_hotspot_module(self):
+        for module in ('Z','AB','A\nZ',''):
+            with self.subTest(module=module),self.assertRaisesRegex(ValueError,'default module'):
+                self.gen(modules='AB',protocols=('MMDVM',),mmdvm_default_module=module)
+        with self.assertRaisesRegex(ValueError,'requires MMDVM'):
+            self.gen(mmdvm_default_module='A')
     def test_invalid(self):
         for kw in ({'modules':'AA'},{'modules':''},{'modules':'A\nB'},{'protocols':('bad',)},{'protocols':('P25',)},{'bind':'0.0.0.0'},{'tc_modules':'Z','sessions':1},{'sessions':1},{'tc_modules':'A','sessions':0},{'data_dir':'/tmp/../etc'}):
             with self.subTest(kw=kw),self.assertRaises(ValueError): self.gen(**kw)

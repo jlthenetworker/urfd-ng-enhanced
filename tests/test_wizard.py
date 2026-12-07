@@ -1,8 +1,16 @@
 import configparser, json, os, pathlib, subprocess, tempfile, unittest
 ROOT=pathlib.Path(__file__).resolve().parents[1]
+
+def load_wizard():
+    from importlib import import_module
+    import sys
+    from unittest.mock import patch
+    with patch.object(sys,'path',[str(ROOT/'installer'),*sys.path]):
+        return import_module('wizard')
+
 class WizardTests(unittest.TestCase):
-    def invoke(self,out,answers):
-        return subprocess.run(['sh',str(ROOT/'setup.sh'),'--output',str(out)],input=answers,text=True,capture_output=True,timeout=15)
+    def invoke(self,out,answers,*opts):
+        return subprocess.run(['sh',str(ROOT/'setup.sh'),'--output',str(out),*opts],input=answers,text=True,capture_output=True,timeout=15)
     def test_preview_private(self):
         with tempfile.TemporaryDirectory() as d:
             p=pathlib.Path(d)/'out'; r=self.invoke(p,'URF999\nABC\nM17\nyes\n'); self.assertEqual(r.returncode,0,r.stderr)
@@ -23,4 +31,70 @@ class WizardTests(unittest.TestCase):
     def test_ids(self):
         with tempfile.TemporaryDirectory() as d:
             p=pathlib.Path(d)/'out';r=self.invoke(p,'URF999\nA\nP25,NXDN\n123\n456\nyes\n');self.assertEqual(r.returncode,0,r.stderr);c=configparser.ConfigParser();c.read(p/'urfd.ini');self.assertEqual(c['P25']['ReflectorID'],'123');self.assertEqual(c['NXDN']['ReflectorID'],'456')
+    def test_hotspot_wizard_flags(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/'out'
+            r=self.invoke(p,'URF999\nBZ\nM17,MMDVM\nyes\n','--mmdvm-default-module','Z','--require-hotspot-passwords')
+            self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+            c=configparser.ConfigParser();c.read(p/'urfd.ini')
+            self.assertEqual(c['MMDVM']['AutoLinkModule'],'Z')
+            self.assertTrue(c['MMDVM'].getboolean('RequireAuth'))
+            self.assertIn('MMDVM startup module: Z',r.stdout)
+    def test_hotspot_prompt_retries_within_selected_modules(self):
+        from unittest.mock import patch
+        from io import StringIO
+        wizard=load_wizard()
+        entered=StringIO('URF999\nBZ\nM17,MMDVM\nA\nz\n')
+        entered.isatty=lambda: True
+        with patch('sys.stdin',entered), patch('sys.stdout',new_callable=StringIO) as out:
+            options=wizard.collect()
+        self.assertEqual(options['mmdvm_default_module'],'Z')
+        self.assertIn('Choose one of BZ or none',out.getvalue())
+    def test_unattended_hotspot_uses_first_entered_module(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/'out'
+            r=self.invoke(p,'URF999\nZA\nMMDVM\nyes\n')
+            self.assertEqual(r.returncode,0,r.stderr)
+            c=configparser.ConfigParser();c.read(p/'urfd.ini')
+            self.assertEqual(c['MMDVM']['AutoLinkModule'],'Z')
+    def test_interactive_install_menu_dispatch(self):
+        from unittest.mock import patch
+        from io import StringIO
+        wizard=load_wizard()
+        for choice, https, public in [('1',False,False),('2',True,False),('3',False,True),('4',True,True)]:
+            with self.subTest(choice=choice):
+                answers='bad\n'+choice+'\nURF999\nA\nM17\n'
+                if https: answers+='reflector.example.com\nadmin@example.com\n'
+                if public: answers+='8.8.4.4\n'
+                stream=StringIO(answers); stream.isatty=lambda: True
+                with patch('sys.stdin',stream),patch('sys.stdout',new_callable=StringIO) as output, \
+                        patch.object(wizard.os,'geteuid',return_value=0),patch.object(wizard,'assert_fresh'), \
+                        patch.object(wizard,'install') as install:
+                    wizard.main([])
+                install.assert_called_once()
+                options, tls=install.call_args.args
+                self.assertEqual(bool(tls),https)
+                self.assertEqual(options.get('bind')=='0.0.0.0',public)
+                self.assertIn('Choose',output.getvalue())
+    def test_menu_elevates_only_after_install_selection(self):
+        from unittest.mock import patch
+        from io import StringIO
+        wizard=load_wizard()
+        for answers, expected_flags in [('0\n',None),('5\nURF999\nA\nM17\nno\n',None),('4\n',['--install','--https','--public-radio'])]:
+            with self.subTest(answers=answers):
+                stream=StringIO(answers); stream.isatty=lambda: True
+                with patch('sys.stdin',stream), patch('sys.stdout',new_callable=StringIO), \
+                        patch.object(wizard.os,'geteuid',return_value=1000), \
+                        patch.object(wizard.os,'execv') as escalate, patch.object(wizard,'assert_fresh') as preflight, \
+                        patch.object(wizard,'install') as install, patch.object(wizard,'preview') as preview:
+                    wizard.main([])
+                preflight.assert_not_called(); install.assert_not_called(); preview.assert_not_called()
+                if expected_flags:
+                    escalate.assert_called_once()
+                    command, args = escalate.call_args.args
+                    self.assertEqual(command,'/usr/bin/sudo')
+                    self.assertEqual(args[:3],['/usr/bin/sudo','--','/usr/bin/python3'])
+                    self.assertEqual(args[4:],expected_flags)
+                else:
+                    escalate.assert_not_called()
 if __name__=='__main__': unittest.main(verbosity=2)

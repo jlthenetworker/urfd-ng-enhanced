@@ -223,7 +223,8 @@ Hotspots and repeaters connect directly (HomeBrew DMR protocol, RPTL→RPTK→RP
 Enable = true
 Port = 62030
 # FallbackDmrId = 0                # DMR ID for talkers without one, to the hotspots, DMR+ and P25 (0 or omit = drop)
-# RequireAuth = true               # false = accept all connections without login
+# RequireAuth = true               # absent: require passwords; enhanced installer sets false by default
+# AutoLinkModule = A               # optional: start new hotspots on this module on TS2
 # DynamicTimeout = 5               # minutes until a slot's dynamic module unlinks without a call of the hotspot on it (0 = never)
 # BlockProtocols = SVXServer,USRP  # block protocols bidirectionally
 #
@@ -243,7 +244,9 @@ TG9 = A,TS2                        # common hotspot default
 # 1234568 =                        # empty password: any password is accepted
 ```
 
-**Users**: a user logs in with a DMR ID or a callsign (resolved through the DMR ID database at startup). BrandMeister-style hotspots add a 2-digit suffix to the 7-digit ID (`123456701`); one entry with the base ID covers all of them. An empty password accepts any password (for hotspots with a fixed one). `RequireAuth = false` accepts every hotspot. Users can be added at runtime on the admin page or come from the [credential database](#credential-database).
+**Users**: a hotspot uses its DMR ID, which the reflector resolves through the DMR ID database. BrandMeister-style hotspots add a 2-digit suffix to the 7-digit ID (`123456701`); one password entry with the base ID covers all of them. An empty password entry accepts any password (for hotspots with a fixed one). `RequireAuth = false` does not consult the password list. It still requires a resolvable ID, a normal login exchange and an allowed callsign. Passwords can be added at runtime on the admin page or come from the [credential database](#credential-database).
+
+**Startup module**: `[MMDVM] AutoLinkModule` is optional. It must name a configured module. New hotspots start with that dynamic module on TS2 if it allows MMDVM. The reflector tries TG9, the module's normal TG, then its legacy module number. It skips any candidate that would route a group call to a different module; if none is usable, the hotspot starts unlinked. A hotspot can switch or unlink as usual, and the normal dynamic timeout still applies. A reconnect that preserves existing slot state does not reapply the default. Omit the setting to start unlinked; changing it requires a reflector restart.
 
 **Talkers without DMR ID**: a talker that is in no ID database (AllStar, a D-Star or M17 callsign) reaches the hotspots, DMR+ and P25 only with `FallbackDmrId`; otherwise the stream is dropped for them, as for the DMR networks and NXDN.
 

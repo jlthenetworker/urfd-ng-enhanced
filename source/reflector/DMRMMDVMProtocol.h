@@ -269,5 +269,6 @@ protected:
 
 	// config data
 	unsigned m_DefaultId;
+	char m_AutoLinkModule = ' ';
 	bool m_RequireAuth = true;
 };

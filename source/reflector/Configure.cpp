@@ -706,6 +706,16 @@ std::string line;
 					data["mmdvmBlockProtocols"] = value;
 				else if (0 == key.compare("RequireAuth"))
 					data[g_Keys.mmdvm.requireauth] = IS_TRUE(value[0]);
+				else if (0 == key.compare(JAUTOLINKMODULE))
+				{
+					if (value.size() == 1 && value[0] >= 'A' && value[0] <= 'Z')
+						data[g_Keys.mmdvm.autolinkmod] = value;
+					else
+					{
+						std::cerr << "ERROR: [MMDVM] AutoLinkModule must be a single uppercase module letter" << std::endl;
+						rval = true;
+					}
+				}
 				else if (0 == key.compare("DynamicTimeout"))
 					data[g_Keys.mmdvm.dynamictimeout] = getUnsigned(value, "MMDVM DynamicTimeout", 0, 1440, DMRMMDVM_DYNAMIC_TIMEOUT);	// minutes, 0 = never
 				else
@@ -1631,6 +1641,7 @@ std::string line;
 		if (GetBoolean(g_Keys.mmdvm.enable))
 		{
 			isDefined(ErrorLevel::fatal, JMMDVM, JPORT, g_Keys.mmdvm.port, rval);
+			checkAutoLink(JMMDVM, JAUTOLINKMODULE, g_Keys.mmdvm.autolinkmod, rval);
 			// Validate TG mappings: modules must be configured
 			if (data.contains(g_Keys.modules.modules))
 			{
