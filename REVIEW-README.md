@@ -65,7 +65,7 @@ installations are not migrated automatically. Private preview files must never b
 ## Phase 11G.1 — public radio review candidate
 
 Optional `./setup.sh --public-radio` generates a private preview. On a fresh disposable
-Ubuntu VPS, `sudo ./setup.sh --install --https --public-radio` additionally asks for an
+Ubuntu VPS, `./setup.sh --install --https --public-radio` additionally asks for an
 operator-supplied globally routable IPv4 address and binds radio UDP listeners to
 0.0.0.0. HTTPS and radio exposure are independent options. Keep TCP 10101/10102 private;
 permit only selected UDP protocol ports in the cloud firewall, and TCP 80/443 for HTTPS.

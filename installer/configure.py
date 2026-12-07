@@ -11,7 +11,13 @@ def letters(value):
         raise ValueError('Modules must be unique uppercase A-Z letters')
     return ''.join(sorted(value))
 
-def generate(callsign, url, modules='A', protocols=('M17',), bind='127.0.0.1', external=None, tc_modules='', tc_bind='127.0.0.1', tc_host='127.0.0.1', sessions=0, data_dir='/usr/local/etc/urfd-ng', p25_id=None, nxdn_id=None, *, mmdvm_default_module=None, mmdvm_require_auth=False):
+def validate_admin_password(password):
+    # Both the reflector and supervisor must read exactly the value typed here.
+    # They strip INI comments (# or ;) and/or surrounding whitespace.
+    if not re.fullmatch(r'[ -~]{15,128}', password) or password != password.strip() or '#' in password or ';' in password:
+        raise ValueError('Use 15–128 printable ASCII characters, without #, ; or spaces at either end.')
+
+def generate(callsign, url, modules='A', protocols=('M17',), bind='127.0.0.1', external=None, tc_modules='', tc_bind='127.0.0.1', tc_host='127.0.0.1', sessions=0, data_dir='/usr/local/etc/urfd-ng', p25_id=None, nxdn_id=None, *, mmdvm_default_module=None, mmdvm_require_auth=False, admin_password=None):
     if not re.fullmatch('URF[A-Z0-9]{3}', callsign): raise ValueError('Invalid reflector callsign')
     u=urlsplit(url)
     if not re.fullmatch(r'https?://[A-Za-z0-9.:-]+(?:/[A-Za-z0-9._/-]*)?',url) or not u.hostname or u.username or u.password: raise ValueError('Invalid dashboard URL')
@@ -37,7 +43,11 @@ def generate(callsign, url, modules='A', protocols=('M17',), bind='127.0.0.1', e
     elif sessions: raise ValueError('No transcoder configured')
     for name, value, maximum in [('P25',p25_id,16777215),('NXDN',nxdn_id,65535)]:
         if name in protocols and (type(value) is not int or not 1<=value<=maximum): raise ValueError(name+' requires an operator-supplied reflector ID')
-    admin=secrets.token_hex(24); tc_secret=secrets.token_hex(24) if tc_modules else None
+    if admin_password is None:
+        admin_password = secrets.token_hex(24)
+    else:
+        validate_admin_password(admin_password)
+    tc_secret=secrets.token_hex(24) if tc_modules else None
     sections={'Names':{'Callsign':callsign,'DashboardUrl':url},'DHT':{'Enable':'false'},'CallingHome':{'Enable':'false'},'IP Addresses':{'IPv4Binding':bind,'IPv4External':external,'IPCheckInterval':0},'Modules':{'Modules':modules},'Transcoder':{'Port':10100 if tc_modules else 0,'BindingAddress':tc_bind},'Echo':{'Enable':'false'}}
     if tc_modules: sections['Transcoder'].update(Modules=tc_modules,Password=tc_secret)
     for m in modules: sections['Modules'].update({'Description'+m:'Module '+m,'Protocols'+m:','.join(protocols)})
@@ -49,7 +59,7 @@ def generate(callsign, url, modules='A', protocols=('M17',), bind='127.0.0.1', e
     if p25_id is not None: sections['P25']['ReflectorID']=p25_id
     if nxdn_id is not None: sections['NXDN']['ReflectorID']=nxdn_id
     for name in ('XLXPeer','G3','USRP','SVXServer','SvxReflector','OpenBridge','MMDVMClient','DCSClient','DExtraClient','DPlusClient','YSFClient'): sections[name]={'Enable':'false'}
-    sections.update(Admin={'Enable':'true','Port':10101,'BindingAddress':'127.0.0.1','User':'admin','Password':admin},WebSocket={'Enable':'true','Port':10102,'BindingAddress':'127.0.0.1'},Dashboard={'Admin':'true','LinksIP':'HideIP','PeersIP':'HideIP'},Credentials={'Backend':'ini'})
+    sections.update(Admin={'Enable':'true','Port':10101,'BindingAddress':'127.0.0.1','User':'admin','Password':admin_password},WebSocket={'Enable':'true','Port':10102,'BindingAddress':'127.0.0.1'},Dashboard={'Admin':'true','LinksIP':'HideIP','PeersIP':'HideIP'},Credentials={'Backend':'ini'})
     files={'PidPath':'urfd.pid','WhitelistPath':'urfd.whitelist','BlacklistPath':'urfd.blacklist','InterlinkPath':'urfd.interlink','G3TerminalPath':'urfd.terminal'}
     sections['Files']={k:data_dir+'/'+v for k,v in files.items()}
     out={v:'' for k,v in files.items() if k!='PidPath'}
