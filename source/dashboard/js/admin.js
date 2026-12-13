@@ -59,7 +59,8 @@ function fillSelect(id, items) {
 }
 
 function showLogin() {
-    setVal('bm-edit-password', '');
+    cancelBMEdit();
+    cfgReset();
     resetUrfPeers();
     stopRefresh();
     display('admin-content', false);
@@ -67,6 +68,10 @@ function showLogin() {
 }
 
 function stopRefresh() { if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; } }
+function activeAdminContent() {
+    var content = q('admin-content');
+    return mountRoot && content && content.style.display !== 'none' ? content : null;
+}
 
 function showAdmin() {
     logLines = []; logSeq = 0; logStart = 0; logFilter = '';
@@ -86,6 +91,7 @@ function showAdmin() {
     refreshCredentials();
     refreshLog();
     refreshBMManager();
+    if (!cfgRevision && !cfgBusy) refreshGeneralConfig();
 
     // Auto-refresh every 10s
     stopRefresh();
@@ -148,6 +154,7 @@ function doLogin() {
 }
 
 function doLogout() {
+    cancelBMEdit();
     stopRefresh();
     resetUrfPeers();
     URF.request('logout').then(function () {
@@ -773,9 +780,97 @@ var bmEditRevision = '';
 var bmCreating = false;
 var bmPending = false;
 var bmSaving = false;
+var bmEditedClient = null;
+var bmSavedSettings = null;
+var bmMissingSavedSettings = [];
+var bmRequiredSettings = ['MasterAddress', 'MasterPort', 'Callsign'];
+var bmSettingKeys = [
+    'MasterAddress', 'MasterPort', 'Network', 'LocalPort', 'Callsign', 'Latitude', 'Longitude',
+    'Location', 'Description', 'URL', 'RxFreq', 'TxFreq', 'Software', 'Firmware',
+    'FallbackDmrId', 'BlockProtocols'
+];
+var bmSecretKeys = [['Password', 'password_set'], ['BrandMeisterApiKey', 'api_key_set']];
+
+function bmSettingsMarkup() {
+    return '<div id="bm-existing-settings" style="display:none"><h4>Connection settings</h4>' +
+        '<p class="hint">Only changed settings are saved. Clear an optional value to remove its override. Blank fields may inherit a value or use a default.</p>' +
+        '<p class="hint" id="bm-required-note" role="status"></p>' +
+        '<p class="hint" id="bm-network-note" role="status"></p>' +
+        '<div class="form-row">' + bmSettingKeys.map(function(key) {
+            return '<label>' + key + '<input class="field" id="bm-setting-' + key +
+                '" placeholder="Not configured"></label>';
+        }).join('') + '</div>' +
+        '<p class="hint" id="bm-secret-note">Saved secrets are never shown. Leave these fields blank to keep configured values when the destination is unchanged.</p>' +
+        '<p class="hint" id="bm-endpoint-note">Changing the destination (master address or port) requires a new password if one is already set. ' +
+        'Primary client edits cannot redirect a named client with a saved password that inherits the destination. ' +
+        'Set that client’s own MasterAddress, MasterPort and Password first.</p>' +
+        '<div class="form-row">' + bmSecretKeys.map(function(field) {
+            return '<label>' + field[0] + '<input type="password" autocomplete="new-password" class="field"' +
+                ' id="bm-setting-' + field[0] + '" aria-describedby="bm-secret-note' +
+                (field[0] === 'Password' ? ' bm-endpoint-note' : '') + '"></label>';
+        }).join('') + '</div></div>';
+}
+
+function clearBMSecrets() {
+    setVal('bm-edit-password', '');
+    bmSecretKeys.forEach(function(field) { setVal('bm-setting-' + field[0], ''); });
+}
+
+function loadBMSettings(client) {
+    bmEditedClient = client;
+    bmSavedSettings = (client && client.settings) || null;
+    bmMissingSavedSettings = bmClientMissingSettings(client);
+    bmSettingKeys.forEach(function(key) {
+        setVal('bm-setting-' + key, bmSettingValue(key));
+    });
+    q('bm-setting-Network').placeholder = 'Not configured';
+    bmSecretKeys.forEach(function(field) {
+        q('bm-setting-' + field[0]).placeholder = client && client[field[1]] === true
+            ? 'Configured; leave blank to keep' : 'Not configured';
+    });
+    display('bm-existing-settings', !!bmSavedSettings);
+    renderBMMissingSettings();
+}
+
+function bmSettingValue(key) {
+    if (key === 'Network' && bmEditedClient && bmEditedClient.network_override === false) return '';
+    return bmSavedSettings && typeof bmSavedSettings[key] === 'string' ? bmSavedSettings[key] : '';
+}
+
+function bmClientMissingSettings(client) {
+    return client && Array.isArray(client.missing_settings) ? client.missing_settings : [];
+}
+
+function missingBMSettings() {
+    var missing = bmMissingSavedSettings.filter(function(key) {
+        var value = val('bm-setting-' + key);
+        return !value.trim() || value === bmSettingValue(key);
+    });
+    // An unchanged blank override may inherit a valid value. A newly cleared
+    // required setting is different and cannot be used to enable the client.
+    bmRequiredSettings.forEach(function(key) {
+        if (missing.indexOf(key) === -1 && bmSettingValue(key) && !val('bm-setting-' + key).trim())
+            missing.push(key);
+    });
+    return missing;
+}
+
+function bmMissingMessage(missing) {
+    return 'Missing or invalid required settings: ' + missing.join(', ') + '.';
+}
+
+function renderBMMissingSettings() {
+    var missing = missingBMSettings();
+    q('bm-required-note').textContent = missing.length
+        ? bmMissingMessage(missing) + ' Complete these before enabling the client.' : '';
+}
 
 function refreshBMManager() {
+    var content = activeAdminContent();
+    var body = q('bm-manager-body');
+    if (!content || !body) return;
     adminPost('status', {}, function(resp) {
+        if (activeAdminContent() !== content || q('bm-manager-body') !== body) return;
         if (!resp || resp.status !== 'ok') {
             showAlert(resp);
             return;
@@ -787,12 +882,13 @@ function refreshBMManager() {
             bmRuntime[c.name] = c;
         });
 
-        renderBMManager();
+        renderBMManager(content, body);
     });
 }
 
-function renderBMManager() {
+function renderBMManager(content, body) {
     adminPost('bm_list', {}, function(resp) {
+        if (activeAdminContent() !== content || q('bm-manager-body') !== body) return;
         if (!resp || resp.status !== 'ok') {
             showAlert(resp);
             return;
@@ -805,20 +901,18 @@ function renderBMManager() {
 
         bmRevision = resp.revision || '';
         bmPending = !!resp.pending;
-        q('bm-save-notice').textContent = bmPending
-            ? (resp.restart_required
-                ? 'Pending changes: Full restart required.'
-                : 'Pending changes: Configuration reload required.')
-            : 'Bridge configuration synchronized.';
-
-        q('bm-save-notice').style.color =
-            bmPending ? '#e0a030' : '#3fb950';
+        var notice = q('bm-save-notice');
+        if (notice) {
+            notice.textContent = bmPending
+                ? (resp.restart_required
+                    ? 'Pending changes: Full restart required.'
+                    : 'Pending changes: Configuration reload required.')
+                : 'Bridge configuration synchronized.';
+            notice.style.color = bmPending ? '#e0a030' : '#3fb950';
+        }
         bmModules = Array.prototype.slice.call(
             resp.modules || ''
         );
-
-        var body = q('bm-manager-body');
-        if (!body) return;
 
         body.innerHTML = '';
 
@@ -837,9 +931,9 @@ function renderBMManager() {
                 ? 'BrandMeister'
                 : (c.network || 'Unknown')
     ) + '<br><small>' +
-    esc(c.master || '') + '</small></td>' +
+    esc(c.master || 'Not configured') + '</small></td>' +
 
-                '<td>' + esc(String(c.dmrid)) + '</td>' +
+                '<td>' + esc(String(c.dmrid || 'Not configured')) + '</td>' +
                 '<td>' + esc(tgs || 'None') + '</td>' +
                 '<td>' +
     (bmRuntime[c.name]
@@ -1006,6 +1100,11 @@ function toggleBMEnabled(index) {
     if (!c || !bmRuntime[c.name]) return;
 
     var disabled = !!bmRuntime[c.name].disabled;
+    var missing = bmClientMissingSettings(c);
+    if (disabled && missing.length) {
+        alert(bmMissingMessage(missing) + ' Edit the client before enabling it.');
+        return;
+    }
     var action = disabled ? 'Enable' : 'Disable';
 
     if (!confirm(action + ' ' + c.name +
@@ -1053,16 +1152,64 @@ function resumeBMClient(index) {
 }
 
 
-function filterBMModules() {
-    var network = val('bm-edit-network');
+function normalizeBMNetwork(value) {
+    return String(value || '').trim().toLowerCase();
+}
+
+function standardBMNetwork(network) {
+    return network === 'brandmeister.network' || network === 'amcomm.network' ? network : '';
+}
+
+function bmNetworkFromMaster(master) {
+    return master.endsWith('.brandmeister.network') ? 'brandmeister.network' : master;
+}
+
+function savedBMNetwork(client) {
+    var settings = client.settings || {};
+    return normalizeBMNetwork(settings.Network || client.network) ||
+        bmNetworkFromMaster(normalizeBMNetwork(settings.MasterAddress || client.master));
+}
+
+function inheritsBMNetwork(address) {
+    return bmEditedClient.name.indexOf('MMDVMClient.') === 0 &&
+        (!address || (bmEditedClient.master_override === false && address === bmSettingValue('MasterAddress')));
+}
+
+function editedBMNetwork() {
+    if (!bmSavedSettings) return bmEditedClient ? savedBMNetwork(bmEditedClient) : val('bm-edit-network');
+    var configured = normalizeBMNetwork(val('bm-setting-Network'));
+    if (configured) return configured;
+    var address = val('bm-setting-MasterAddress');
+    // A named client's Network only inherits while MasterAddress inherits.
+    if (address === bmSettingValue('MasterAddress') && !bmSettingValue('Network')) return savedBMNetwork(bmEditedClient);
+    if (inheritsBMNetwork(address)) {
+        var primary = bmClients.find(function(c) { return c.name === 'MMDVMClient'; });
+        return primary ? savedBMNetwork(primary) : '';
+    }
+    // A changed master no longer inherits the old network. Only known standard
+    // networks drive new module choices; private identities preserve mappings.
+    return bmNetworkFromMaster(normalizeBMNetwork(address));
+}
+
+function filterBMModules(initialUnmappedEdit) {
+    var networkKey = editedBMNetwork();
+    var network = standardBMNetwork(networkKey);
     var name = val('bm-edit-name');
     var current = val('bm-edit-module');
+    var savedMapping = bmEditedClient && (bmEditedClient.talkgroups || [])[0];
+    var savedModule = savedMapping ? String(savedMapping.mapping).split(',')[0] : '';
+    var sameNetwork = bmEditedClient && networkKey === savedBMNetwork(bmEditedClient);
+    if (bmCreating && network !== 'amcomm.network') setVal('bm-edit-password', '');
 
-    var available = bmCompatible.filter(function(m) {
+    var keepDisabled = !!bmSavedSettings && !q('bm-edit-enabled').checked;
+    var available = keepDisabled ? bmModules : bmCompatible.filter(function(m) {
         return !bmClients.some(function(c) {
-            if (c.name === name || !c.enabled ||
-                c.network === network)
-                return false;
+            if (c.name === name || !c.enabled) return false;
+            var otherNetwork = standardBMNetwork(normalizeBMNetwork((c.settings && c.settings.Network) || c.network));
+            if (network && otherNetwork === network) return false;
+            // Don't discard the saved mapping just because the filter can't
+            // identify one of the networks. The backend still validates it.
+            if (sameNetwork && m === savedModule && (!network || !otherNetwork)) return false;
 
             return (c.talkgroups || []).some(function(t) {
                 return String(t.mapping).split(',')[0] === m;
@@ -1071,21 +1218,33 @@ function filterBMModules() {
     });
 
     var hasModule = available.length > 0;
-    fillSelect('bm-edit-module', hasModule ? available.map(function(m) {
+    var keepSelection = available.indexOf(current) >= 0;
+    var needsChoice = !bmCreating && !initialUnmappedEdit && hasModule && !keepSelection;
+    var options = available.map(function(m) {
         return [m, 'Module ' + m];
-    }) : [['', 'No eligible modules']]);
+    });
+    if (!hasModule) options.push(['', 'No eligible modules']);
+    else if (needsChoice) options.unshift(['', 'Select an eligible module']);
+    fillSelect('bm-edit-module', options);
     q('bm-edit-module').disabled = !hasModule;
-    q('bm-edit-save').disabled = !hasModule;
+    q('bm-edit-save').disabled = !hasModule || needsChoice;
     q('bm-module-note').textContent = hasModule ? '' : bmCompatible.length
-        ? 'All eligible modules are mapped to the other DMR network. Review the mappings or permit MMDVMClient on a different module.'
+        ? (network ? 'All eligible modules are mapped to the other DMR network.' : 'All eligible modules already have DMR network mappings.') + ' Review the mappings or permit MMDVMClient on a different module.'
         : 'No modules permit outbound MMDVMClient. Under Reflector configuration → Modules, enable MMDVMClient on the intended module, save and apply live, then refresh bridges and reopen this editor. Incoming MMDVM is separate.';
 
-    if (available.indexOf(current) >= 0)
-        setVal('bm-edit-module', current);
-
+    if (bmSavedSettings && bmEditedClient.network_override === false) {
+        var address = val('bm-setting-MasterAddress');
+        q('bm-setting-Network').placeholder = inheritsBMNetwork(address)
+            ? 'Inherited' + (networkKey ? ': ' + networkKey : '')
+            : (address ? 'Inferred from master address' : 'Not configured');
+    }
+    q('bm-network-note').textContent = network
+        ? 'Module filter network: ' + (network === 'amcomm.network' ? 'AmComm.' : 'BrandMeister.')
+        : 'No standard network identified. Modules mapped to other clients are excluded from new assignments.';
     var link = q('bm-tg-directory');
 
     if (link) {
+        display('bm-tg-directory', !!network);
         link.href = network === 'amcomm.network'
             ? 'https://amcomm.network/talkgroups'
             : 'https://brandmeister.network/?page=talkgroups';
@@ -1097,6 +1256,7 @@ function filterBMModules() {
 }
 
 function editBMClient(index) {
+    if (bmSaving) return;
     if (bmPending) {
         alert('Apply the saved configuration before editing again.');
         return;
@@ -1111,8 +1271,10 @@ function editBMClient(index) {
     }
 
     bmCreating = false;
-    setVal('bm-edit-password', '');
+    clearBMSecrets();
     display('bm-password-row', false);
+    loadBMSettings(c);
+    display('bm-edit-network-row', !bmSavedSettings);
 
     setVal('bm-edit-network',
         c.network || 'brandmeister.network');
@@ -1120,28 +1282,30 @@ function editBMClient(index) {
     q('bm-edit-network').disabled = true;
 
     var t = (c.talkgroups || [])[0] || {};
-    var mapping = String(t.mapping || 'D,TS2').split(',');
+    var mapping = String(t.mapping || 'D,TS2');
+    var separator = mapping.indexOf(',');
+    var timeslot = separator < 0 ? '' : mapping.slice(separator + 1);
 
     fillSelect('bm-edit-module', bmModules.map(function(m) {
         return [m, m];
     }));
 
     setVal('bm-edit-name', c.name);
-    setVal('bm-edit-id', String(c.dmrid));
+    setVal('bm-edit-id', String(c.dmrid || ''));
     setVal('bm-edit-tg', String(t.tg || ''));
-    setVal('bm-edit-module', mapping[0]);
-    setVal('bm-edit-ts', mapping[1] === 'TS1' ? '1' : '2');
+    setVal('bm-edit-module', mapping.charAt(0));
+    setVal('bm-edit-ts', timeslot === 'TS1' || timeslot === 'ts1' ? '1' : '2');
 
     q('bm-edit-name').readOnly = true;
     q('bm-edit-enabled').checked = !!c.enabled;
 
-    
-bmEditRevision = bmRevision;
-    filterBMModules();
+    bmEditRevision = bmRevision;
+    filterBMModules(!t.mapping);
     display('bm-edit-panel', true);
 }
 
 function addBMClient() {
+    if (bmSaving) return;
     if (bmPending) {
         alert('Apply the saved configuration before adding another client.');
         return;
@@ -1158,8 +1322,10 @@ function addBMClient() {
     }
 
     bmCreating = true;
-    setVal('bm-edit-password', '');
+    clearBMSecrets();
     display('bm-password-row', true);
+    loadBMSettings(null);
+    display('bm-edit-network-row', true);
 
     q('bm-edit-network').disabled = false;
 
@@ -1212,7 +1378,7 @@ bmEditRevision = bmRevision;
 }
 
 function cancelBMEdit() {
-    setVal('bm-edit-password', '');
+    clearBMSecrets();
     display('bm-edit-panel', false);
 }
 
@@ -1227,7 +1393,9 @@ function saveBMClient() {
         ts: parseInt(val('bm-edit-ts'), 10),
         enabled: q('bm-edit-enabled').checked,
         create: bmCreating,
-        network: val('bm-edit-network'),
+        // The legacy top-level field only accepts the two standard networks.
+        // The actual override for an existing client goes in settings.Network.
+        network: standardBMNetwork(editedBMNetwork()) || 'brandmeister.network',
         revision: bmEditRevision
     };
 
@@ -1239,6 +1407,13 @@ function saveBMClient() {
         alert('Client name, DMR ID and talkgroup are required.');
         return;
     }
+    if (!data.create && bmSavedSettings && data.enabled) {
+        var missing = missingBMSettings();
+        if (missing.length) {
+            alert(bmMissingMessage(missing));
+            return;
+        }
+    }
 
     if (data.create && data.network === 'amcomm.network') {
         var secret = val('bm-edit-password');
@@ -1248,12 +1423,26 @@ function saveBMClient() {
         }
         data.bridge_password = secret;
     }
+    if (!data.create && bmSavedSettings) {
+        var settings = {};
+        bmSettingKeys.forEach(function(key) {
+            var value = val('bm-setting-' + key);
+            if (key === 'Network') value = value.trim();
+            if (value !== bmSettingValue(key)) settings[key] = value;
+        });
+        bmSecretKeys.forEach(function(field) {
+            var value = val('bm-setting-' + field[0]);
+            if (value.trim()) settings[field[0]] = value;
+        });
+        if (Object.keys(settings).length) data.settings = settings;
+    }
 
     if (!confirm('Save configuration for ' + data.name +
         '? Compatible changes will be applied automatically.')) return;
 
     bmSaving = true;
-    setVal('bm-edit-password', '');
+    clearBMSecrets();
+    renderBMMissingSettings();
 
     adminPost('bm_save', data, function(resp) {
         bmSaving = false;
@@ -1262,7 +1451,8 @@ function saveBMClient() {
         if (resp && resp.status === 'ok') {
             bmPending = true;
             display('bm-edit-panel', false);
-            q('bm-save-notice').textContent =
+            var notice = q('bm-save-notice');
+            if (notice) notice.textContent =
                 'Configuration saved. Applying compatible changes; ' +
                 'restart only when required by the configuration.';
             
@@ -1428,8 +1618,10 @@ function renderLog() {
 }
 
 function refreshStatus() {
+    var content = activeAdminContent();
+    if (!content) return;
     adminPost('status', {}, function (resp) {
-        if (resp.status !== 'ok') return;
+        if (activeAdminContent() !== content || resp.status !== 'ok') return;
         q('status-reflector').textContent = resp.reflector || '?';
         var v = URF.state.info && URF.state.info.version;
         q('status-version').textContent = v || resp.version || '?';
@@ -1698,6 +1890,46 @@ function syncTimeslot() { display('ts-group', String(val('add-protocol')).indexO
 
 
 var cfgRequest = 0, cfgRevision = '', cfgBusy = false, cfgFields = [];
+var cfgDraftExists = false, cfgDraftRevision = null, cfgDraftMayBeStale = false;
+function cfgReset() {
+    ++cfgRequest;
+    cfgRevision = ''; cfgFields = [];
+    cfgDraftExists = false; cfgDraftRevision = null; cfgDraftMayBeStale = false;
+    if (!mountRoot) { cfgBusy = false; return; }
+    q('general-config-groups').textContent = '';
+    q('general-config-note').textContent = '';
+    q('general-backups').textContent = '';
+    q('general-activation-note').textContent = '';
+    q('general-config-advanced').open = false;
+    cfgSetBusy(false);
+}
+function cfgSetBusy(busy) {
+    cfgBusy = busy;
+    q('general-config-groups').inert = busy;
+    q('general-backups').inert = busy;
+    q('sec-general-config').querySelectorAll('[data-config-action]').forEach(function(button) {
+        var action = button.dataset.configAction;
+        button.disabled = busy || (action !== 'refresh' && !cfgRevision) ||
+            ((action === 'discard' || action === 'activate') && !cfgDraftExists);
+    });
+    q('general-config-load').hidden = !cfgDraftExists;
+    q('general-config-draft').textContent = !cfgDraftExists ? '' : cfgDraftMayBeStale ?
+        'The draft was kept, but may be stale because saved settings changed. Review it before replacing or discarding it.' :
+        'A separate draft is saved. Loading it fills in the form without applying it.';
+}
+function cfgCurrent(serial) { return mountRoot !== null && serial === cfgRequest; }
+function cfgReadDraft(resp) {
+    cfgDraftExists = resp.draft_exists === true;
+    // An empty token proves absence; a missing or inconsistent token does not.
+    cfgDraftRevision = typeof resp.draft_revision === 'string' && Boolean(resp.draft_revision) === resp.draft_exists ?
+        resp.draft_revision : null;
+}
+function cfgAuthLost(resp) {
+    if (!authLost(resp)) return false;
+    setToken(''); showLogin(); return true;
+}
+function cfgEditedFields() { return cfgFields.filter(function(f) { return f.input.value !== f.original; }); }
+function cfgIsName(change) { return change.section === 'Modules' && /^Description[A-Z]$/.test(change.key); }
 function cfgProtocolNames(value) {
     return String(value).split(',').map(function(n){return n.trim();}).filter(Boolean);
 }
@@ -1714,7 +1946,7 @@ function cfgProtocolControl(field, cell, available) {
         var selected=cfgProtocolNames(input.value);
         selected.forEach(function(n){if(!boxes.some(function(b){return b.value===n;})) add(n);});
         boxes.forEach(function(b){b.checked=selected.indexOf(b.value)!==-1;});
-        info.textContent=selected.length ? selected.length+' selected · Live reload' : 'No protocols selected — choose at least one before saving.';
+        info.textContent=selected.length ? selected.length+' selected' : 'No protocols selected — choose at least one before saving.';
     }
     function update() {
         if(cfgBusy){sync();return;}
@@ -1741,20 +1973,31 @@ function cfgProtocolControl(field, cell, available) {
     field.syncProtocols=sync;sync();
 }
 
-function refreshGeneralConfig() {
-    if (cfgBusy) return;
-    if (cfgFields.some(function(f) {return f.input.value !== f.original;}) && !confirm('Discard unsaved changes and refresh?')) return;
+async function refreshGeneralConfig() {
+    if (!mountRoot || cfgBusy) return;
+    if (cfgEditedFields().length && !confirm('Discard unsaved changes and refresh?')) return;
     var serial = ++cfgRequest, host = q('general-config-groups');
-    if (!host) return;
-    cfgFields = []; cfgRevision = '';
+    cfgFields = []; cfgRevision = ''; cfgDraftRevision = null;
+    cfgSetBusy(true);
     host.textContent = 'Loading saved configuration…';
-    adminPost('general_config_list', {}, function(resp) {
-        if (serial !== cfgRequest || q('general-config-groups') !== host) return;
-        host.textContent = '';
-        if (!resp || resp.status !== 'ok' || !Array.isArray(resp.groups)) { host.textContent = 'Unable to load saved configuration.'; return; }
+    try {
+        var resp = await URF.request('general_config_list', {});
+        if (!cfgCurrent(serial) || cfgAuthLost(resp)) return;
+        if (resp.status !== 'ok' || !Array.isArray(resp.groups)) { host.textContent = 'Unable to load saved configuration.'; return; }
         cfgRevision = resp.revision;
-        q('general-config-note').textContent = resp.draft_exists ? 'A separate draft exists. It is not applied by reloads. Load it, discard it or replace it by staging new changes.' : 'No separate draft saved.';
-        resp.groups.forEach(function(group) {
+        cfgReadDraft(resp);
+        q('general-config-note').textContent = '';
+        renderGeneralConfig(host, resp.groups);
+    } catch (e) {
+        if (cfgCurrent(serial)) host.textContent = 'Unable to load saved configuration.';
+    } finally {
+        if (cfgCurrent(serial)) cfgSetBusy(false);
+    }
+}
+
+function renderGeneralConfig(host, groups) {
+    host.textContent = '';
+        groups.forEach(function(group) {
             var details = document.createElement('details');
             details.style.marginBottom = '0.8rem';
             var heading = document.createElement('summary'); heading.textContent = group.section;
@@ -1774,7 +2017,13 @@ function refreshGeneralConfig() {
             }
             group.settings.forEach(function(setting) {
                 var tr=document.createElement('tr'), key=document.createElement('th'), value=document.createElement('td');
-                key.scope='row';key.style.width='32%';key.style.overflowWrap='anywhere';key.textContent=setting.key;
+                var fieldName = cfgIsName({section:group.section,key:setting.key}) ? 'Module name' :
+                    group.section==='Modules' && /^Protocols[A-Z]$/.test(setting.key) ? 'Allowed protocols' : setting.key;
+                key.scope='row';key.style.width='32%';key.style.overflowWrap='anywhere';key.textContent=fieldName;
+                var badge=document.createElement('small');badge.className='tag';
+                badge.textContent=setting.policy==='live'?(fieldName==='Allowed protocols'?'Reloads live':'Applies live'):
+                    setting.policy==='restart'?'Needs restart':'Read only';
+                key.appendChild(document.createElement('br'));key.appendChild(badge);
                 value.style.whiteSpace='normal';value.style.overflowWrap='anywhere';
                 if(setting.policy==='live' || setting.policy==='restart') {
                     var input=document.createElement('input');input.type='text';input.value=setting.value;input.style.width='95%';input.maxLength=200;
@@ -1792,8 +2041,7 @@ function refreshGeneralConfig() {
                         field.syncMembership=function(){boxes.forEach(function(b){b.checked=input.value.indexOf(b.value)!==-1;});};field.syncMembership();value.appendChild(letters);
                         var help=document.createElement('small');help.textContent='Add or remove modules A–Z. New modules default to M17 only. Stage additions and removals separately. Dependencies must be cleared before removal. Membership activation requires a restart.';value.appendChild(help);
                     } else if(group.section==='Modules' && /^Protocols[A-Z]$/.test(setting.key))cfgProtocolControl(field,value,names);
-                    else {var hint=document.createElement('small');hint.style.display='block';hint.textContent=setting.policy==='live'?'Live reload':'Draft / restart required';value.appendChild(hint);}
-                } else {value.textContent=setting.value;var readonly=document.createElement('small');readonly.style.display='block';readonly.textContent='Read only';value.appendChild(readonly);}
+                } else {value.textContent=setting.value;}
                 tr.appendChild(key);tr.appendChild(value);
                 var match=group.section==='Modules' && /^(?:Description|Protocols)([A-Z])$/.exec(setting.key);
                 (match?moduleTable(match[1]):table).appendChild(tr);
@@ -1804,117 +2052,199 @@ function refreshGeneralConfig() {
             }
             host.appendChild(details);
         });
-        generalActivationStatus();
-    });
 }
-function editGeneralConfig(action) {
-    if (cfgBusy || !cfgRevision) return;
-    var fields = cfgFields.filter(function(f) {return f.input.value !== f.original;});
-    var changes = fields.map(function(f) {return {section:f.section,key:f.key,value:f.input.value};});
-    if (action !== 'discard' && action !== 'load' && !changes.length) { alert('No changes entered.'); return; }
-    if (action === 'apply' && fields.some(function(f) {return f.policy !== 'live';})) { alert('Restart-required settings must be staged separately.'); return; }
-    if (action === 'apply' && !confirm('Save and request a live configuration reload? Module permission changes may interrupt traffic on affected modules.')) return;
-    if (action === 'stage' && !confirm('Save this separate draft, replacing any previous draft? It will not change the active INI.')) return;
-    if (action === 'load' && changes.length && !confirm('Replace unsaved inputs with the saved draft?')) return;
+async function editGeneralConfig(action) {
+    if (!mountRoot || cfgBusy || !cfgRevision) return;
+    var serial = cfgRequest, note = q('general-config-note');
+    var fields = cfgEditedFields();
+    var live = fields.some(function(f) {return f.policy === 'live';});
+    var restart = fields.some(function(f) {return f.policy === 'restart';});
+    if (action !== 'discard' && action !== 'load' && !fields.length) { note.textContent = 'No changes to save.'; return; }
+    if ((action === 'save' || action === 'apply') && live && restart) {
+        note.textContent = 'Nothing saved. Save live changes and restart-required changes separately. Undo one kind of edit in the form and save again.';
+        return;
+    }
+    if (action === 'apply' && restart) { note.textContent = 'Restart-required changes must be staged separately.'; return; }
+    if (action === 'save') action = restart ? 'stage' : 'apply';
+    if (action === 'apply' && fields.some(function(f) { return !cfgIsName(f); })) {
+        var warning = fields.some(function(f) {return f.section === 'Modules' && /^Protocols[A-Z]$/.test(f.key);}) ?
+            ' Module permission changes may interrupt traffic on affected modules.' : '';
+        if (!confirm('Save and request a live configuration reload?' + warning)) return;
+    }
+    if ((action === 'load' || action === 'discard') && !cfgDraftExists) return;
+    var draftWrite = action === 'stage' || action === 'discard';
+    if (draftWrite && cfgDraftRevision === null) {
+        note.textContent = 'The draft revision is unavailable. Refresh saved settings before changing the draft.';
+        return;
+    }
+    if (action === 'stage' && cfgDraftExists && !confirm('Replace the existing saved draft? No restart will happen and running settings will not change.')) return;
     if (action === 'discard' && !confirm('Delete the separate saved draft?')) return;
-    cfgBusy = true;
-    var note = q('general-config-note'); note.textContent = 'Processing…';
-    URF.request('general_config_edit', {action:action,revision:cfgRevision,changes:changes}).then(function(resp) {
-        if (authLost(resp)) { setToken(''); showLogin(); }
-        cfgBusy = false;
+    var changes = action === 'load' || action === 'discard' ? [] :
+        fields.map(function(f) {return {section:f.section,key:f.key,value:f.input.value};});
+    var request = {action:action,revision:cfgRevision,changes:changes};
+    if (draftWrite) request.draft_revision = cfgDraftRevision;
+    cfgSetBusy(true);
+    note.textContent = 'Processing…';
+    try {
+        var resp = await URF.request('general_config_edit', request);
+        if (!cfgCurrent(serial) || cfgAuthLost(resp)) return;
+        if (resp.status !== 'ok') {
+            note.textContent = resp.message || (draftWrite ? 'Draft operation failed. Refresh saved settings before trying again.' : 'Operation failed.');
+            return;
+        }
         note.textContent = resp.message || 'Operation completed.';
-        if (resp.status !== 'ok') return;
         if (action === 'load') {
-            cfgFields.forEach(function(f) { f.input.value = f.original; });
-            resp.changes.forEach(function(c) { var f = cfgFields.find(function(f){return f.section===c.section && f.key===c.key;}); if(f) f.input.value=c.value; });
-            cfgSyncProtocols();
-        }
-        if (action === 'apply') {
+            cfgLoadValues(resp.changes, 'draft', note);
+        } else if (action === 'stage') {
+            cfgReadDraft({draft_exists:true,draft_revision:resp.draft_revision});
+            cfgDraftMayBeStale = false;
+            note.textContent = 'Draft saved separately. No restart happened and running settings did not change.';
+            if (cfgDraftRevision === null) note.textContent += ' Refresh saved settings before changing the draft again.';
+        } else if (action === 'discard') {
+            cfgDraftExists = false; cfgDraftRevision = ''; cfgDraftMayBeStale = false;
+        } else if (action === 'apply') {
             cfgRevision = resp.revision;
-            var attempts = 0;
-            cfgBusy = true;
-            function verify() {
-                URF.request('general_config_list', {}).then(function(state) {
-                    var matches = changes.every(function(c) {
-                        if (c.section === 'MMDVM' && c.key === 'DynamicTimeout') return state.running_dynamic_timeout === Number(c.value);
-                        if (c.section === 'Modules' && /^Protocols[A-Z]$/.test(c.key)) {
-                            var actual = (state.running_module_protocols || {})[c.key.slice(-1)] || [];
-                            var expected = c.value.split(',').map(function(n){return n.trim();}).filter(Boolean);
-                            // Aliases can appear in the runtime list; verify requested names and rely on server reload status for exact set.
-                            return expected.length && expected.every(function(n){return actual.indexOf(n)!==-1;});
-                        }
-                        return false;
-                    });
-                    if (state.status === 'ok' && state.revision === cfgRevision && matches) {
-                        cfgBusy = false; fields.forEach(function(f,i){f.original = changes[i].value;}); note.textContent = 'Saved; requested running settings verified.'; return;
-                    }
-                    if (++attempts >= 30) {cfgBusy = false; note.textContent = 'Saved, but live application not confirmed. Refresh and inspect.'; return;}
-                    setTimeout(verify,1000);
-                }).catch(function(){cfgBusy=false;note.textContent='Saved, but verification failed.';});
-            }
-            verify();
+            fields.forEach(function(f,i) { f.original = changes[i].value; });
+            cfgDraftMayBeStale = true;
+            cfgSetBusy(true);
+            note.textContent = 'Saved; checking running settings…';
+            await cfgVerifyRunning(serial, changes, note);
         }
-    }).catch(function(){cfgBusy=false;note.textContent='Request failed; refresh before retrying.';});
+    } catch (e) {
+        if (cfgCurrent(serial)) note.textContent = 'Request failed; refresh before retrying.';
+    } finally {
+        if (cfgCurrent(serial)) cfgSetBusy(false);
+    }
+}
+
+function cfgLoadValues(changes, source, note) {
+    if (!Array.isArray(changes)) { note.textContent = 'Unable to load the ' + source + '.'; return; }
+    var matches = changes.map(function(c) {
+        return {change: c, field: cfgFields.find(function(f) { return f.section === c.section && f.key === c.key; })};
+    }).filter(function(entry) { return entry.field && typeof entry.change.value === 'string'; });
+    if (matches.some(function(entry) {
+        return entry.field.input.value !== entry.field.original && entry.field.input.value !== entry.change.value;
+    }) && !confirm('Replace unsaved edits to settings in this ' + source + '? Other edits will stay in the form.')) {
+        note.textContent = 'Nothing loaded. Your edits are unchanged.';
+        return;
+    }
+    matches.forEach(function(entry) {
+        entry.field.input.value = entry.change.value;
+        var group = entry.field.input.closest('details');
+        if (group) group.open = true;
+    });
+    cfgSyncProtocols();
+    var skipped = changes.length - matches.length;
+    note.textContent = (matches.length ? 'Loaded ' + matches.length + ' settings from the ' + source + '.' : 'No matching editable settings in the ' + source + '.') +
+        (skipped ? ' ' + skipped + ' settings did not match this form and were not loaded.' : '') +
+        ' Nothing applied. Review the form before saving.';
+}
+
+async function cfgVerifyRunning(serial, changes, note) {
+    try {
+        for (var attempts = 0; attempts < 30 && cfgCurrent(serial); ++attempts) {
+            var state = await URF.request('general_config_list', {});
+            if (!cfgCurrent(serial) || cfgAuthLost(state)) return;
+            if (state.status === 'ok' && typeof state.draft_exists === 'boolean') {
+                cfgReadDraft(state);
+                cfgSetBusy(true);
+            }
+            if (state.status === 'ok' && state.revision === cfgRevision && changes.every(function(c) {
+                if (cfgIsName(c)) return (state.running_module_descriptions || {})[c.key.slice(-1)] === c.value;
+                if (c.section === 'MMDVM' && c.key === 'DynamicTimeout') return state.running_dynamic_timeout === Number(c.value);
+                if (c.section === 'Modules' && /^Protocols[A-Z]$/.test(c.key)) {
+                    var actual = (state.running_module_protocols || {})[c.key.slice(-1)] || [];
+                    var expected = cfgProtocolNames(c.value);
+                    // Runtime lists can include aliases; verify requested names as before.
+                    return expected.length && expected.every(function(n) {return actual.indexOf(n) !== -1;});
+                }
+                return false;
+            })) {
+                note.textContent = changes.some(cfgIsName) ? 'Changes are live.' : 'Saved; requested running settings verified.';
+                return;
+            }
+            if (attempts < 29) await new Promise(function(resolve) { setTimeout(resolve, 1000); });
+        }
+        if (cfgCurrent(serial)) note.textContent = 'Saved, but live application not confirmed. Refresh and inspect.';
+    } catch (e) {
+        if (cfgCurrent(serial)) note.textContent = 'Saved, but verification failed. Refresh and inspect.';
+    }
 }
 
 
-function listGeneralBackups() {
-    if (cfgBusy || !cfgRevision) return;
-    var host=q('general-backups'); host.textContent='Loading backup history…';
-    URF.request('general_config_backups',{action:'list'}).then(function(resp){
-        if (authLost(resp)) {setToken('');showLogin();}
-        host.textContent='';
-        if (resp.status!=='ok') {host.textContent=resp.message||'Backup list failed';return;}
-        if (!resp.backups.length) {host.textContent='No private configuration backups found.';return;}
-        resp.backups.forEach(function(b){
-            var button=document.createElement('button');button.className='btn small';button.style.margin='3px';
-            button.textContent='Preview '+new Date(b.timestamp*1000).toLocaleString();
-            button.onclick=function(){
-                if(cfgBusy) return;
-                if(cfgFields.some(function(f){return f.input.value!==f.original;}) && !confirm('Replace unsaved inputs with backup preview?')) return;
-                cfgBusy=true;
-                URF.request('general_config_backups',{action:'preview',backup_id:b.id,revision:cfgRevision}).then(function(r){
-                    cfgBusy=false;
-                    if(authLost(r)){setToken('');showLogin();}
-                    if(r.status!=='ok'){alert(r.message||'Preview failed');return;}
-                    cfgFields.forEach(function(f){f.input.value=f.original;});
-                    r.changes.forEach(function(c){var f=cfgFields.find(function(f){return f.section===c.section&&f.key===c.key;});if(f)f.input.value=c.value;});
-            cfgSyncProtocols();
-                    q('general-config-note').textContent='Loaded '+r.changes.length+' editable differences from backup. Nothing saved. Review the fields, then Validate, Stage draft, or Save & Apply live. Unsupported and sensitive settings excluded.';
-                }).catch(function(){cfgBusy=false;alert('Preview request failed');});
-            };
+async function listGeneralBackups() {
+    if (!mountRoot || cfgBusy || !cfgRevision) return;
+    var serial = cfgRequest, host = q('general-backups');
+    cfgSetBusy(true);
+    host.textContent = 'Loading backup history…';
+    try {
+        var resp = await URF.request('general_config_backups', {action:'list'});
+        if (!cfgCurrent(serial) || cfgAuthLost(resp)) return;
+        if (resp.status !== 'ok' || !Array.isArray(resp.backups)) {
+            host.textContent = resp.message || 'Backup list failed.';
+            return;
+        }
+        host.textContent = resp.backups.length ? '' : 'No private configuration backups found.';
+        resp.backups.forEach(function(b) {
+            var button = document.createElement('button');
+            button.type = 'button'; button.className = 'btn small'; button.style.margin = '3px';
+            button.textContent = 'Preview ' + new Date(b.timestamp * 1000).toLocaleString();
+            button.onclick = function() { previewGeneralBackup(b.id); };
             host.appendChild(button);
         });
-    }).catch(function(){host.textContent='Backup request failed';});
+    } catch (e) {
+        if (cfgCurrent(serial)) host.textContent = 'Backup request failed.';
+    } finally {
+        if (cfgCurrent(serial)) cfgSetBusy(false);
+    }
 }
 
+async function previewGeneralBackup(id) {
+    if (!mountRoot || cfgBusy || !cfgRevision) return;
+    var serial = cfgRequest, note = q('general-config-note');
+    cfgSetBusy(true);
+    note.textContent = 'Loading backup preview…';
+    try {
+        var resp = await URF.request('general_config_backups', {action:'preview',backup_id:id,revision:cfgRevision});
+        if (!cfgCurrent(serial) || cfgAuthLost(resp)) return;
+        if (resp.status !== 'ok') { note.textContent = resp.message || 'Preview failed.'; return; }
+        cfgLoadValues(resp.changes, 'backup preview', note);
+    } catch (e) {
+        if (cfgCurrent(serial)) note.textContent = 'Preview request failed.';
+    } finally {
+        if (cfgCurrent(serial)) cfgSetBusy(false);
+    }
+}
 
 async function reviewGeneralActivation() {
-    if (cfgBusy) return;
-    cfgBusy=true;
+    if (!mountRoot || cfgBusy || !cfgRevision || !cfgDraftExists) return;
+    var serial = cfgRequest;
+    cfgSetBusy(true);
     var note=q('general-activation-note');
     try {
         var r=await URF.request('general_config_activation',{action:'review'});
-        if(authLost(r)){setToken('');showLogin();return;}
+        if (!cfgCurrent(serial) || cfgAuthLost(r)) return;
         if(r.status!=='ok'){note.textContent=r.message||'Review failed';return;}
         var changes=r.changes.map(function(c){return '['+c.section+'] '+c.key+' = '+c.value;}).join('\n');
         if(!confirm('Activate this saved draft? All connected users of this reflector will disconnect.\n'+changes)) return;
         var a=await URF.request('general_config_activation',{action:'activate',revision:r.revision,draft_revision:r.draft_revision,confirmation:'RESTART'});
-        if(authLost(a)){setToken('');showLogin();return;}
+        if (!cfgCurrent(serial) || cfgAuthLost(a)) return;
         note.textContent=a.message||'Activation response received. Refresh status after reconnecting.';
-    } catch(e){note.textContent='Connection interrupted or request failed. Reconnect and check activation status before retrying.';}
-    finally{cfgBusy=false;}
+    } catch(e){if (cfgCurrent(serial)) note.textContent='Connection interrupted or request failed. Reconnect and check activation status before retrying.';}
+    finally{if (cfgCurrent(serial)) cfgSetBusy(false);}
 }
 async function generalActivationStatus() {
+    if (!mountRoot || cfgBusy || !cfgRevision) return;
+    var serial = cfgRequest;
     var note=q('general-activation-note');
     try {
         var r=await URF.request('general_config_activation',{action:'status'});
-        if(authLost(r)){setToken('');showLogin();return;}
+        if (!cfgCurrent(serial) || cfgAuthLost(r)) return;
         if(r.status!=='ok'){note.textContent=r.message||'Status unavailable';return;}
         note.textContent=(r.queued?'Activation pending. ':'')+(r.history||[]).map(function(h){return h.result+' — '+(h.timestamp||'');}).join(' | ');
         if(!note.textContent)note.textContent='No activation history.';
         note.textContent='Restart activation: M17 port or module membership. '+note.textContent;
-    }catch(e){note.textContent='Status unavailable; reconnect and retry.';}
+    }catch(e){if (cfgCurrent(serial)) note.textContent='Status unavailable; reconnect and retry.';}
 }
 
 var MARKUP = '' +
@@ -2077,7 +2407,10 @@ var MARKUP = '' +
 '                <div class="scroll"><table class="t"><thead><tr><th>Module</th><th>Connection</th><th>Stream</th><th>Codec</th><th>Packets</th><th>Mismatches</th><th>Round trip min / avg / max</th></tr></thead>' +
 '                    <tbody id="tc-table-body"><tr class="empty"><td colspan="7">Loading</td></tr></tbody></table></div>' +
 '            </section>' +
-"<section class=\"admin-sec\" id=\"sec-bm\">\n<header><h2>DMR Network Manager</h2></header>\n<p class=\"hint\">Configured MMDVMClient connections</p>\n\n<div class=\"form-row\">\n<button class=\"btn primary\"\nonclick=\"URFAdmin.refreshBMManager()\">\nRefresh bridges\n</button> \n<button class=\"btn primary\"\nonclick=\"URFAdmin.addBMClient()\">Add client</button>\n</div>\n\n<div class=\"scroll\">\n<table class=\"t\">\n<thead>\n<tr>\n<th>Connector</th><th>Network / Master</th>\n<th>DMR ID</th>\n<th>Talkgroups / Modules</th>\n<th>Status</th><th>Actions</th>\n</tr>\n</thead>\n<tbody id=\"bm-manager-body\">\n<tr><td colspan=\"6\">Click Refresh bridges</td></tr>\n</tbody>\n</table>\n</div>\n\n<p class=\"hint\" id=\"bm-save-notice\"></p>\n\n<div id=\"bm-edit-panel\" style=\"display:none\">\n<h3>Client configuration</h3>\n\n<div class=\"form-row\">\n\n<label>DMR Network\n<select class=\"field\" id=\"bm-edit-network\" onchange=\"URFAdmin.filterBMModules()\">\n<option value=\"brandmeister.network\">BrandMeister</option>\n<option value=\"amcomm.network\">AmComm</option>\n</select>\n</label>\n<label>Client name\n<input class=\"field\" id=\"bm-edit-name\">\n</label>\n\n<label>DMR hotspot ID\n<input class=\"field\" id=\"bm-edit-id\">\n</label>\n</div>\n\n<div class=\"form-row\">\n<label id=\"bm-password-row\" style=\"display:none\">AmComm password (new AmComm clients only)\n<input type=\"password\" autocomplete=\"new-password\" class=\"field\" id=\"bm-edit-password\" maxlength=\"128\">\n</label>\n<label>Talkgroup\n<input class=\"field\" id=\"bm-edit-tg\">\n<a id=\"bm-tg-directory\" target=\"_blank\"\nrel=\"noopener noreferrer\">Browse talkgroups</a>\n</label>\n\n<label>Module\n<select class=\"field\" id=\"bm-edit-module\" aria-describedby=\"bm-module-note\"></select>\n</label>\n\n<label>Timeslot\n<select class=\"field\" id=\"bm-edit-ts\">\n<option value=\"1\">TS1</option>\n<option value=\"2\">TS2</option>\n</select>\n</label>\n\n<label>\n<input type=\"checkbox\" id=\"bm-edit-enabled\">\nEnabled\n</label>\n</div>\n<p class=\"hint\" id=\"bm-module-note\" role=\"status\"></p>\n\n<p class=\"hint\">\nOne static talkgroup per client.\nCredentials remain on the server.\nModule must permit MMDVMClient traffic.\nCross-codec audio requires transcoding.\n</p>\n\n<div class=\"form-row\">\n<button class=\"btn primary\" id=\"bm-edit-save\"\nonclick=\"URFAdmin.saveBMClient()\">Save &amp; Apply</button>\n\n<button class=\"btn\"\nonclick=\"URFAdmin.cancelBMEdit()\">Cancel</button>\n</div>\n</div>\n</section>" +
+"<section class=\"admin-sec\" id=\"sec-bm\">\n<header><h2>DMR Network Manager</h2></header>\n<p class=\"hint\">Configured MMDVMClient connections</p>\n<p class=\"hint\">Use only approved networks and configurations. BrandMeister prohibits hotspot/MMDVM reflector bridging. Use an approved bridge such as OpenBridge.</p>\n\n<div class=\"form-row\">\n<button class=\"btn primary\"\nonclick=\"URFAdmin.refreshBMManager()\">\nRefresh bridges\n</button> \n<button class=\"btn primary\"\nonclick=\"URFAdmin.addBMClient()\">Add client</button>\n</div>\n\n<div class=\"scroll\">\n<table class=\"t\">\n<thead>\n<tr>\n<th>Connector</th><th>Network / Master</th>\n<th>DMR ID</th>\n<th>Talkgroups / Modules</th>\n<th>Status</th><th>Actions</th>\n</tr>\n</thead>\n<tbody id=\"bm-manager-body\">\n<tr><td colspan=\"6\">Click Refresh bridges</td></tr>\n</tbody>\n</table>\n</div>\n\n<p class=\"hint\" id=\"bm-save-notice\"></p>\n\n<div id=\"bm-edit-panel\" style=\"display:none\">\n<h3>Client configuration</h3>\n\n<div class=\"form-row\">\n\n<label id=\"bm-edit-network-row\">DMR Network\n<select class=\"field\" id=\"bm-edit-network\" onchange=\"URFAdmin.filterBMModules()\">\n<option value=\"brandmeister.network\">BrandMeister</option>\n<option value=\"amcomm.network\">AmComm</option>\n</select>\n</label>\n<label>Client name\n<input class=\"field\" id=\"bm-edit-name\">\n</label>\n\n<label>DMR hotspot ID\n<input class=\"field\" id=\"bm-edit-id\">\n</label>\n</div>\n\n<div class=\"form-row\">\n<label id=\"bm-password-row\" style=\"display:none\">AmComm password (new AmComm clients only)\n<input type=\"password\" autocomplete=\"new-password\" class=\"field\" id=\"bm-edit-password\" maxlength=\"128\">\n</label>\n<label>Talkgroup\n<input class=\"field\" id=\"bm-edit-tg\">\n<a id=\"bm-tg-directory\" target=\"_blank\"\nrel=\"noopener noreferrer\">Browse talkgroups</a>\n</label>\n\n<label>Module\n<select class=\"field\" id=\"bm-edit-module\" aria-describedby=\"bm-module-note\"></select>\n</label>\n\n<label>Timeslot\n<select class=\"field\" id=\"bm-edit-ts\">\n<option value=\"1\">TS1</option>\n<option value=\"2\">TS2</option>\n</select>\n</label>\n\n<label>\n<input type=\"checkbox\" id=\"bm-edit-enabled\">\nEnabled\n</label>\n</div>\n<p class=\"hint\" id=\"bm-module-note\" role=\"status\"></p>\n\n" +
+bmSettingsMarkup() +
+"<p class=\"hint\">A DMR ID, talkgroup and module are required even when disabled.</p>" +
+"<p class=\"hint\">\nOne static talkgroup per client.\nCredentials remain on the server.\nThe module must permit MMDVMClient traffic when enabled.\nCross-codec audio requires transcoding.\n</p>\n\n<div class=\"form-row\">\n<button class=\"btn primary\" id=\"bm-edit-save\"\nonclick=\"URFAdmin.saveBMClient()\">Save &amp; Apply</button>\n\n<button class=\"btn\"\nonclick=\"URFAdmin.cancelBMEdit()\">Cancel</button>\n</div>\n</div>\n</section>" +
 '            <section class="admin-sec" id="sec-ctl">' +
 '                <header><h2>Protocol controls</h2></header>' +
 '                <div class="form-row" style="background:none;border:0;padding:0">' +
@@ -2102,7 +2435,28 @@ var MARKUP = '' +
 '                    <button class="btn quiet" onclick="URFAdmin.doBlockReset()">Back to urfd.ini</button>' +
 '                </div>' +
 '            </section>' +
-"<section class=\"admin-sec\" id=\"sec-general-config\"><header><h2>Reflector configuration</h2><button class=\"btn small quiet\" onclick=\"URFAdmin.refreshGeneralConfig()\">Refresh saved settings</button></header><p class=\"hint\">Saved INI values only, not verified running state. Editable fields are classified by application method. Restart-required drafts are separate from the active INI. Restart activation is disabled by default and requires explicit operator authorization. Only module membership and the M17 port are supported for restart activation. Credentials and unsupported settings are excluded or read-only.</p><div style=\"display:flex;flex-wrap:wrap;gap:6px;margin:8px 0\"><button class=\"btn small\" onclick=\"URFAdmin.editGeneralConfig('validate')\">Validate</button><button class=\"btn small\" onclick=\"URFAdmin.editGeneralConfig('stage')\">Stage draft</button><button class=\"btn small\" onclick=\"URFAdmin.editGeneralConfig('apply')\">Save &amp; Apply live</button><button class=\"btn small\" onclick=\"URFAdmin.editGeneralConfig('discard')\">Discard draft</button><button class=\"btn small\" onclick=\"URFAdmin.editGeneralConfig('load')\">Load saved draft</button></div><button class=\"btn small\" onclick=\"URFAdmin.listGeneralBackups()\">Backup history</button><div id=\"general-backups\"></div><button class=\"btn small\" onclick=\"URFAdmin.reviewGeneralActivation()\">Review / activate draft</button><button class=\"btn small\" onclick=\"URFAdmin.generalActivationStatus()\">Activation status</button><p id=\"general-activation-note\" role=\"status\"></p><p id=\"general-config-note\" role=\"status\"></p><div id=\"general-config-groups\">Click Refresh saved settings.</div></section>" +
+'            <section class="admin-sec" id="sec-general-config">' +
+'                <header><h2>Reflector configuration</h2><div style="display:flex;flex-wrap:wrap;gap:6px">' +
+'                    <button type="button" class="btn primary" data-config-action="save" onclick="URFAdmin.editGeneralConfig(\'save\')" disabled>Save changes</button>' +
+'                    <button type="button" class="btn" id="general-config-load" data-config-action="load" onclick="URFAdmin.editGeneralConfig(\'load\')" hidden>Load draft</button>' +
+'                    <button type="button" class="btn small quiet" data-config-action="refresh" onclick="URFAdmin.refreshGeneralConfig()">Refresh saved settings</button>' +
+'                </div></header>' +
+'                <p class="hint">These are your saved settings, which may differ from what is running. Live changes take effect without a restart. Changes that need a restart are saved as a separate draft; saving never restarts the reflector.</p>' +
+'                <div><p id="general-config-note" role="status"></p><p id="general-config-draft" class="hint" role="status"></p></div>' +
+'                <div id="general-config-groups"></div>' +
+'                <details id="general-config-advanced"><summary>Advanced</summary>' +
+'                    <p class="hint">Validate checks your edits without saving. Staging saves a separate draft without changing the running reflector. Restart activation is off by default, requires explicit authorization, and supports only module membership or the M17 port.</p>' +
+'                    <div style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0">' +
+'                        <button type="button" class="btn small" data-config-action="validate" onclick="URFAdmin.editGeneralConfig(\'validate\')" disabled>Validate</button>' +
+'                        <button type="button" class="btn small" data-config-action="stage" onclick="URFAdmin.editGeneralConfig(\'stage\')" disabled>Stage draft</button>' +
+'                        <button type="button" class="btn small danger" data-config-action="discard" onclick="URFAdmin.editGeneralConfig(\'discard\')" disabled>Discard draft</button>' +
+'                        <button type="button" class="btn small" data-config-action="backups" onclick="URFAdmin.listGeneralBackups()" disabled>Backup history</button>' +
+'                        <button type="button" class="btn small" data-config-action="activate" onclick="URFAdmin.reviewGeneralActivation()" disabled>Review / activate draft</button>' +
+'                        <button type="button" class="btn small" data-config-action="status" onclick="URFAdmin.generalActivationStatus()" disabled>Activation status</button>' +
+'                    </div>' +
+'                    <div id="general-backups"></div><p id="general-activation-note" role="status"></p>' +
+'                </details>' +
+'            </section>' +
 '            <section class="admin-sec" id="sec-maint">' +
 '                <header><h2>Maintenance</h2></header>' +
 "<h3>Reflector Maintenance</h3>\n<div class=\"form-row\">\n<button class=\"btn\"\nonclick=\"URFAdmin.reloadURFConfig()\">\nReload configuration\n</button>\n<button class=\"btn danger\"\nonclick=\"URFAdmin.restartURFService()\">\nRestart URFD-NG\n</button>\n</div>\n<p class=\"hint\">\nRestarting disconnects all reflector users.\n</p>\n" +
@@ -2158,6 +2512,7 @@ URF.pages.admin = {
     mount: function (el) {
         mountRoot = el;
         el.innerHTML = MARKUP;
+        cfgReset();
         // remote module letters A to Z
         var s = q('dcs-remote-mod');
         for (var i = 65; i <= 90; i++) { var o = document.createElement('option'); o.value = o.textContent = String.fromCharCode(i); s.appendChild(o); }
@@ -2192,21 +2547,33 @@ URF.pages.admin = {
                 });
             }
         });
-        el.addEventListener('input', function (e) { if (e.target.id === 'log-search') renderLog(); });
+        el.addEventListener('input', function (e) {
+            if (e.target.id === 'log-search') renderLog();
+            if (e.target.id.indexOf('bm-setting-') === 0) renderBMMissingSettings();
+            if (e.target.id === 'bm-setting-Network' || e.target.id === 'bm-setting-MasterAddress') filterBMModules();
+        });
         el.addEventListener('change', function (e) {
             if (e.target.id === 'add-protocol') syncTimeslot();
             if (e.target.id === 'dcs-proto') setVal('dcs-port', portDefaults[e.target.value] || 30051);
+            if (e.target.id === 'bm-edit-enabled' && bmSavedSettings) filterBMModules();
+            if (e.target.id === 'bm-edit-module' && !bmCreating) q('bm-edit-save').disabled = !e.target.value;
         });
         pluginUi = {}; pluginUiKey = '';
         if (URF.state.connected) resume();
         else showLogin();
     },
-    unmount: function () { mountRoot = null; urfPeerView = null; stopRefresh(); },
+    unmount: function () {
+        mountRoot = null;
+        urfPeerView = null;
+        cancelBMEdit();
+        cfgReset();
+        stopRefresh();
+    },
     update: function () {}
 };
 
 // a new connection has no login yet: the token logs it in again
 URF.onOpen.push(function () { if (mountRoot) resume(); });
-URF.onClose.push(function () { stopRefresh(); suspendUrfPeers(); });
+URF.onClose.push(function () { cancelBMEdit(); stopRefresh(); suspendUrfPeers(); });
 
 })();

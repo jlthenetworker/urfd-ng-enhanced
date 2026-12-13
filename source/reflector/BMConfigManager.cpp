@@ -18,6 +18,8 @@
 #include <mutex>
 #include <chrono>
 #include <algorithm>
+#include <cctype>
+#include <locale>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -140,13 +142,13 @@ static bool BMValidName(const std::string &name)
 
 static std::string BMTrim(const std::string &s)
 {
-    const auto first = s.find_first_not_of(" \t\r\n");
+    const auto first = s.find_first_not_of(" \t\r\n\v\f");
 
     if (first == std::string::npos)
         return "";
 
     return s.substr(first,
-        s.find_last_not_of(" \t\r\n") - first + 1);
+        s.find_last_not_of(" \t\r\n\v\f") - first + 1);
 }
 
 static bool BMSectionName(const std::string &line,
@@ -364,6 +366,593 @@ json BMConfigSetDisabled(const json &cmd)
     return BMCommitConfig(path, original, output.str());
 }
 
+enum class BMInheritance { None, Named, Additional, WithMaster };
+
+// Public fields only. Secret values are read separately for presence and never
+// enter the settings response. The inheritance rules mirror Configure.cpp and
+// MMDVMClientProtocol.cpp; the editor never persists a fallback on its own.
+static const std::map<std::string, BMInheritance> BMClientEditorFields{
+    {"MasterAddress", BMInheritance::Named}, {"MasterPort", BMInheritance::Named},
+    {"Network", BMInheritance::WithMaster}, {"LocalPort", BMInheritance::None},
+    {"Callsign", BMInheritance::Named}, {"Latitude", BMInheritance::Additional},
+    {"Longitude", BMInheritance::Additional}, {"Location", BMInheritance::Additional},
+    {"Description", BMInheritance::Additional}, {"URL", BMInheritance::Additional},
+    {"RxFreq", BMInheritance::Additional}, {"TxFreq", BMInheritance::Additional},
+    {"Software", BMInheritance::Named}, {"Firmware", BMInheritance::Named},
+    {"FallbackDmrId", BMInheritance::Named}, {"BlockProtocols", BMInheritance::None}
+};
+
+using BMClientOverrides = std::map<std::string, std::string>;
+using BMClientSections = std::map<std::string, BMClientOverrides>;
+static constexpr char BMIniWhitespace[] = " \t\r\n\v\f";
+
+static bool BMIsSecret(const std::string &key)
+{
+    return key == "Password" || key == "BrandMeisterApiKey";
+}
+
+static std::string BMIniTrim(const std::string &text)
+{
+    const auto begin = text.find_first_not_of(BMIniWhitespace);
+    return begin == std::string::npos ? std::string() :
+        text.substr(begin, text.find_last_not_of(BMIniWhitespace) - begin + 1);
+}
+
+// Like the native parser, trim the line, but not inside the section brackets.
+static bool BMClientIniHeader(const std::string &line, std::string &name)
+{
+    const auto text = BMIniTrim(line);
+    if (text.size() < 3 || text.front() != '[')
+        return false;
+    const auto end = text.find(']');
+    name = text.substr(1, end == std::string::npos ? end : end - 1);
+    return true;
+}
+
+static std::string BMClientIniKey(const std::string &line)
+{
+    const auto text = BMIniTrim(line);
+    if (text.size() < 3 || text.front() == '#' || text.front() == ';')
+        return {};
+    const auto eq = text.find('=');
+    return eq == std::string::npos ? std::string() : BMIniTrim(text.substr(0, eq));
+}
+
+static std::string BMClientIniValue(const std::string &line)
+{
+    const auto start = line.find('=') + 1;
+    const auto comment = line.find('#', start);
+    return BMIniTrim(line.substr(start, comment == std::string::npos ? comment : comment - start));
+}
+
+static bool BMIsNamedClient(const std::string &name)
+{
+    return name.size() > 12 && name.compare(0, 12, "MMDVMClient.") == 0;
+}
+
+static BMClientSections BMReadClientSections(const std::string &content)
+{
+    BMClientSections sections;
+    std::istringstream input(content);
+    std::string line;
+    BMClientOverrides *settings = nullptr;
+    while (std::getline(input, line))
+    {
+        std::string name;
+        if (BMClientIniHeader(line, name))
+        {
+            settings = MmdvmClientInstance(name) || BMIsNamedClient(name) ? &sections[name] : nullptr;
+            continue;
+        }
+        if (!settings)
+            continue;
+        const auto key = BMClientIniKey(line);
+        if (BMClientEditorFields.count(key) || BMIsSecret(key))
+            (*settings)[key] = BMClientIniValue(line);
+    }
+    return sections;
+}
+
+static const std::string *BMOverride(const BMClientSections &sections,
+                                     const std::string &name, const std::string &key)
+{
+    const auto client = sections.find(name);
+    if (client != sections.end())
+    {
+        const auto entry = client->second.find(key);
+        if (entry != client->second.end())
+            return &entry->second;
+    }
+    return nullptr;
+}
+
+static std::string BMResolvedField(const BMClientSections &sections, const std::string &name,
+                                   const std::string &key, BMInheritance inheritance)
+{
+    if (const auto *own = BMOverride(sections, name, key))
+        return *own;
+    const bool named = BMIsNamedClient(name);
+    if ((inheritance == BMInheritance::Named && named) ||
+        (inheritance == BMInheritance::Additional && name != "MMDVMClient") ||
+        (inheritance == BMInheritance::WithMaster && named && !BMOverride(sections, name, "MasterAddress")))
+    {
+        if (const auto *base = BMOverride(sections, "MMDVMClient", key))
+            return *base;
+    }
+    return {};
+}
+
+static std::string BMEffectiveNetwork(const BMClientSections &sections, const std::string &name)
+{
+    return MmdvmClientNetwork(BMResolvedField(sections, name, "Network", BMInheritance::WithMaster),
+                              BMResolvedField(sections, name, "MasterAddress", BMInheritance::Named));
+}
+
+static bool BMDnsDomain(const std::string &host, const std::string &domain)
+{
+    return host == domain || (host.size() > domain.size() &&
+        host.compare(host.size() - domain.size() - 1, domain.size() + 1, "." + domain) == 0);
+}
+
+// The editor knows these master domains and aliases without changing runtime inference.
+static const char *BMKnownMasterFamily(std::string host)
+{
+    host = MmdvmClientNetwork(host, "");
+    if (!host.empty() && host.back() == '.')
+        host.pop_back(); // recognize an existing DNS name ending in a root label
+    if (BMDnsDomain(host, "brandmeister.network") || host == "3102.repeater.net" ||
+        host == "3103.repeater.net" || host == "3104.repeater.net")
+        return "brandmeister.network";
+    return BMDnsDomain(host, "amcomm.network") ? "amcomm.network" : nullptr;
+}
+
+static bool BMMasterNetworkConflict(const std::string &host, const std::string &network)
+{
+    const auto *family = BMKnownMasterFamily(host);
+    return family && MmdvmClientNetwork(network, host) != family;
+}
+
+static std::string BMOverlapNetwork(const std::string &host, const std::string &network)
+{
+    // A legacy contradictory label cannot hide a known master during overlap checks.
+    const auto *family = BMKnownMasterFamily(host);
+    return family ? family : MmdvmClientNetwork(network, host);
+}
+
+static constexpr unsigned BMMaxWireFrequency = 999999999;
+
+static bool BMUnsignedInRange(const std::string &value, unsigned long long low, unsigned long long high)
+{
+    if (value.empty() || value.size() > 10 || value.find_first_not_of("0123456789") != std::string::npos)
+        return false;
+    const auto number = std::stoull(value);
+    return low <= number && number <= high;
+}
+
+static bool BMMasterAddress(const std::string &value)
+{
+    unsigned char bytes[16] {};
+    if (inet_pton(AF_INET, value.c_str(), bytes) == 1 || inet_pton(AF_INET6, value.c_str(), bytes) == 1)
+        return true;
+    // inet_pton caught canonical IP literals; don't accept malformed or
+    // abbreviated IPv4 as a DNS name. A hostname is not resolved on save.
+    static const std::regex dns(R"([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)");
+    return value.size() <= 253 && value.find_first_not_of("0123456789.") != std::string::npos &&
+        std::regex_match(value, dns);
+}
+
+static bool BMClientUrl(const std::string &value)
+{
+    // An HTTP(S) URL with a hostname/IP and optional port; credentials and
+    // fragments do not belong in the repeater's published URL.
+    static const std::regex url(R"(https?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?([/?][!-~]*)?)");
+    std::smatch parts;
+    if (value.find_first_of("<>\"{}|\\^`") != std::string::npos || !std::regex_match(value, parts, url))
+        return false;
+    auto host = parts[1].str();
+    if (host.front() == '[')
+        host = host.substr(1, host.size() - 2);
+    return BMMasterAddress(host) && (!parts[2].matched || BMUnsignedInRange(parts[2], 1, 65535));
+}
+
+static bool BMClientBlockList(const std::string &value, const json &data)
+{
+    for (size_t start = 0;;)
+    {
+        const auto comma = value.find(',', start);
+        const auto token = BMIniTrim(value.substr(start, comma == std::string::npos ? comma : comma - start));
+        const bool numbered = token.size() == 12 && token.compare(0, 11, "MMDVMClient") == 0 &&
+            token[11] >= '1' && token[11] <= '0' + MMDVMCLI_MAX_INSTANCES;
+        if (!numbered && !ProtocolNames().count(token))
+        {
+            bool named = false;
+            for (unsigned n = 2; n <= MMDVMCLI_MAX_INSTANCES && !named; ++n)
+            {
+                const auto name = data.value(MmdvmClientNameKey(n), std::string());
+                named = !name.empty() && MmdvmClientNetwork(name, "") == MmdvmClientNetwork(token, "");
+            }
+            if (!named)
+                return false;
+        }
+        if (comma == std::string::npos)
+            return true;
+        start = comma + 1;
+    }
+}
+
+// Return expectations rather than the input, even for a non-secret field.
+static const char *BMClientValueError(const std::string &key, const std::string &value, const json &data)
+{
+    if (value.size() > 512 || BMIniTrim(value) != value ||
+        std::any_of(value.begin(), value.end(), [](unsigned char c) {
+            return c < 32 || c == 127 || c == '#' || c == ';';
+        }) || value.find("\xe2\x80\xa8") != std::string::npos || // Unicode line separator
+        value.find("\xe2\x80\xa9") != std::string::npos)      // Unicode paragraph separator
+        return "use a bounded single line without surrounding whitespace, control characters, # or ;";
+    for (size_t pos = 0; (pos = value.find('\xc2', pos)) != std::string::npos; ++pos)
+    {
+        if (pos + 1 < value.size())
+        {
+            const auto c = static_cast<unsigned char>(value[pos + 1]);
+            if (c >= 0x80 && c <= 0x9f)
+                return "control characters are not permitted";
+        }
+    }
+    if (key == "MasterAddress")
+        return BMMasterAddress(value) ? nullptr : "enter a hostname, IPv4 or unbracketed IPv6 address";
+    if (key == "MasterPort")
+        return BMUnsignedInRange(value, 1024, 65535) ? nullptr : "enter an integer from 1024 to 65535";
+    if (key == "Callsign")
+    {
+        static const std::regex callsign(R"([A-Za-z0-9][A-Za-z0-9/-]{0,7})");
+        return std::regex_match(value, callsign) ? nullptr : "enter a callsign of up to 8 letters, digits, hyphens or slashes";
+    }
+    if (value.empty())
+        return nullptr; // remove an optional override; blank secrets are not edits
+    if (key == "Network")
+    {
+        static const std::regex identifier(R"([A-Za-z0-9][A-Za-z0-9._-]{0,127})");
+        return std::regex_match(value, identifier) || BMMasterAddress(value) ? nullptr :
+            "enter a network identifier (letters, digits, dots, hyphens or underscores) or an IP address";
+    }
+    if (key == "LocalPort")
+        return BMUnsignedInRange(value, 0, 65535) ? nullptr : "enter an integer from 0 to 65535";
+    if (key == "FallbackDmrId")
+        return BMUnsignedInRange(value, 0, 999999999) ? nullptr : "enter an integer from 0 to 999999999";
+    if (key == "RxFreq" || key == "TxFreq")
+        return BMUnsignedInRange(value, 40000000, BMMaxWireFrequency) ? nullptr :
+            "enter a frequency in Hz from 40000000 to 999999999 (nine digits on the wire)";
+    if (key == "Latitude" || key == "Longitude")
+    {
+        static const std::regex decimal(R"([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))");
+        if (value.size() <= 24 && std::regex_match(value, decimal))
+        {
+            std::istringstream input(value);
+            input.imbue(std::locale::classic());
+            long double angle;
+            const int bound = key == "Latitude" ? 90 : 180;
+            if ((input >> angle) && -bound <= angle && angle <= bound)
+                return nullptr;
+        }
+        return key == "Latitude" ? "enter a decimal from -90 to 90" : "enter a decimal from -180 to 180";
+    }
+    if (key == "BlockProtocols")
+        return BMClientBlockList(value, data) ? nullptr : "enter a comma-separated list of known protocols or client names";
+    if (key == "URL")
+        return value.size() <= 124 && BMClientUrl(value) ? nullptr : "enter an HTTP(S) URL of at most 124 bytes";
+    if (key == "Location")
+        return value.size() <= 20 ? nullptr : "enter at most 20 bytes";
+    if (key == "Description")
+        // Keep the full description in the INI; RPTC sends its first 19 bytes.
+        return value.size() <= 120 ? nullptr : "enter at most 120 bytes (only the first 19 are sent to the master)";
+    if (key == "Software" || key == "Firmware")
+        return value.size() <= 40 ? nullptr : "enter at most 40 bytes";
+    if (key == "Password")
+        return value.size() <= 128 && std::all_of(value.begin(), value.end(), [](unsigned char c) { return c <= 126; }) ?
+            nullptr : "enter at most 128 printable ASCII characters";
+    if (key == "BrandMeisterApiKey")
+        return std::all_of(value.begin(), value.end(), [](unsigned char c) { return c >= 33 && c <= 126; }) ?
+            nullptr : "enter at most 512 printable ASCII characters without spaces";
+    return "unsupported setting";
+}
+
+static json BMMissingClientSettings(const BMClientSections &sections, const std::string &name)
+{
+    auto missing = json::array();
+    for (const std::string key : {"MasterAddress", "MasterPort", "Callsign"})
+    {
+        const auto value = BMResolvedField(sections, name, key, BMInheritance::Named);
+        if (BMClientValueError(key, value, json::object()))
+            missing.push_back(key);
+    }
+    if (BMResolvedField(sections, name, "Password", BMInheritance::Named).empty())
+        missing.push_back("Password");
+    return missing;
+}
+
+static bool BMCrossNetwork(const std::string &a, const std::string &b)
+{
+    return (a == "brandmeister.network" && b == "amcomm.network") ||
+           (a == "amcomm.network" && b == "brandmeister.network");
+}
+
+static std::set<char> BMClientModules(const json &data, unsigned instance)
+{
+    std::set<char> modules;
+    const auto prefix = MmdvmClientPrefix(instance) + "TG";
+    for (auto it = data.begin(); it != data.end(); ++it)
+    {
+        if (it.key().compare(0, prefix.size(), prefix) != 0 || !it.value().is_string())
+            continue;
+        const auto &mapping = it.value().get_ref<const std::string &>();
+        if (!mapping.empty())
+            modules.insert(mapping.front());
+    }
+    return modules;
+}
+
+static json BMEffectiveFrequencyError(const std::string &field)
+{
+    return BMError("Effective " + field + " must fit the nine-digit MMDVM field; set a compatible frequency");
+}
+
+static bool BMIsTalkgroup(const std::string &key)
+{
+    return key.size() > 2 && key.compare(0, 2, "TG") == 0 &&
+        key.find_first_not_of("0123456789", 2) == std::string::npos;
+}
+
+static json BMSaveExistingClient(const std::string &path, const std::string &original, const json &data,
+                                const std::string &name, const std::string &id, const std::string &tgKey,
+                                char module, int ts, bool enabled, BMClientOverrides edits)
+{
+    size_t headerEnd = 0;
+    std::string newline;
+    std::string oldTg;
+    std::map<std::string, unsigned> seen;
+    bool inside = false;
+    for (size_t pos = 0; pos < original.size();)
+    {
+        const auto nl = original.find('\n', pos);
+        const auto end = nl == std::string::npos ? original.size() : nl + 1;
+        const auto line = original.substr(pos, end - pos);
+        std::string section;
+        if (BMClientIniHeader(line, section))
+        {
+            inside = section == name;
+            if (inside)
+            {
+                if (headerEnd)
+                    return BMError("Duplicate client section");
+                headerEnd = end;
+                newline = nl != std::string::npos && nl > pos && original[nl - 1] == '\r' ? "\r\n" : "\n";
+            }
+        }
+        else if (inside)
+        {
+            const auto key = BMClientIniKey(line);
+            if (key == "TS1" || key == "TS2")
+                return BMError("Client uses advanced timeslot mappings. Editing is not supported yet");
+            if (key.size() > 2 && key.compare(0, 2, "TG") == 0 && !BMIsTalkgroup(key))
+            {
+                // The runtime accepts a numeric prefix in legacy TG keys.
+                const auto suffix = BMIniTrim(key.substr(2));
+                const auto first = suffix.find_first_not_of("+-");
+                if (first != std::string::npos && std::isdigit(static_cast<unsigned char>(suffix[first])))
+                    return BMError("Client uses a nonstandard talkgroup key. Editing is not supported yet");
+            }
+            if (BMIsTalkgroup(key))
+            {
+                if (!oldTg.empty())
+                    return BMError("Client has multiple static talkgroups. Editing is not supported yet");
+                oldTg = key;
+            }
+            if (!key.empty())
+                ++seen[key];
+        }
+        pos = end;
+    }
+    if (!headerEnd)
+        return BMError("Client not found");
+
+    const auto before = BMReadClientSections(original);
+    auto after = before;
+    for (const auto &edit : edits)
+    {
+        if (edit.second.empty())
+            after[name].erase(edit.first);
+        else
+            after[name][edit.first] = edit.second;
+    }
+    if (enabled)
+    {
+        const auto missing = BMMissingClientSettings(after, name);
+        if (!missing.empty())
+        {
+            std::string fields;
+            for (const auto &field : missing)
+                fields += (fields.empty() ? "" : ", ") + field.get<std::string>();
+            return BMError("Set the required client settings before enabling: " + fields);
+        }
+    }
+
+    // A primary settings change can also move inheriting named clients to a
+    // different network, even if the primary itself is disabled.
+    struct Assignment
+    {
+        std::string beforeNetwork, afterNetwork;
+        std::set<char> beforeModules, afterModules;
+    };
+    std::vector<Assignment> assignments;
+    bool targetFound = false;
+    const auto newPort = edits.find("MasterPort");
+    const auto newPassword = edits.find("Password");
+    const auto normalizedField = [](const BMClientSections &sections, const std::string &clientName,
+                                    const std::string &key, BMInheritance inheritance) {
+        return MmdvmClientNetwork(BMResolvedField(sections, clientName, key, inheritance), "");
+    };
+    const auto primaryKeys = MmdvmClientKeys(1);
+    const bool editingPrimary = name == "MMDVMClient";
+    const unsigned requestedPort = newPort == edits.end() ? 0U : std::stoul(newPort->second);
+    const auto primaryPort = editingPrimary && requestedPort != 0U ? requestedPort : data.value(primaryKeys.port, 0U);
+    const auto primaryAddress = normalizedField(after, "MMDVMClient", "MasterAddress", BMInheritance::Named);
+    const bool rotatingPrimaryPassword = editingPrimary && newPassword != edits.end() &&
+        !newPassword->second.empty() && newPassword->second != BMResolvedField(before, name, "Password", BMInheritance::Named);
+    edits["Enable"] = enabled ? "true" : "false";
+    edits[tgKey] = std::string(1, module) + ",TS" + std::to_string(ts);
+    if (!oldTg.empty() && oldTg != tgKey)
+        edits[oldTg] = "";
+    for (unsigned n = 1; n <= MMDVMCLI_MAX_INSTANCES; ++n)
+    {
+        const auto ck = MmdvmClientKeys(n);
+        const auto nameKey = MmdvmClientNameKey(n);
+        const auto currentName = data.value(nameKey, MmdvmClientDefaultName(n));
+        const bool target = currentName == name;
+        if (!target && !data.contains(nameKey) && !data.contains(ck.enable))
+            continue;
+
+        const auto oldAddress = normalizedField(before, currentName, "MasterAddress", BMInheritance::Named);
+        const auto address = normalizedField(after, currentName, "MasterAddress", BMInheritance::Named);
+        // The parser already resolved each saved port to a number. Named
+        // clients may inherit the port even when they own their address.
+        const bool inheritsPort = BMIsNamedClient(currentName) && !BMOverride(after, currentName, "MasterPort");
+        const auto oldPort = data.value(ck.port, 0U);
+        const auto port = inheritsPort ? primaryPort : (target && requestedPort != 0U ? requestedPort : oldPort);
+        const bool portChanged = requestedPort != 0U && port != oldPort;
+        if ((address != oldAddress || portChanged) &&
+            !BMResolvedField(before, currentName, "Password", BMInheritance::Named).empty())
+        {
+            if (!target)
+                return BMError("Give other named clients with a saved Password their own MasterAddress and MasterPort before changing the primary master endpoint");
+            if (newPassword == edits.end() || newPassword->second.empty())
+                return BMError("Enter a Password explicitly when changing the client master endpoint");
+        }
+        if (!target && rotatingPrimaryPassword && BMIsNamedClient(currentName) &&
+            !BMOverride(after, currentName, "Password") && (address != primaryAddress || port != primaryPort))
+            return BMError("Give named clients on different master endpoints their own Password before changing the primary Password");
+
+        const auto oldConfiguredNetwork = normalizedField(before, currentName, "Network", BMInheritance::WithMaster);
+        const auto configuredNetwork = normalizedField(after, currentName, "Network", BMInheritance::WithMaster);
+        const bool wasEnabled = data.value(ck.enable, false);
+        const bool newlyEnabled = target && enabled && !wasEnabled;
+        if ((address != oldAddress || configuredNetwork != oldConfiguredNetwork || newlyEnabled) &&
+            BMMasterNetworkConflict(address, configuredNetwork))
+            return BMError("Network must match the known master domain for the client or a client inheriting the change");
+
+        // RPTC uses the local frequency, then the primary's, then a wire-safe
+        // default. Use the parser's numeric values unless that source is edited.
+        const auto invalidFrequency = [&](const char *key, const std::string &own, const std::string &shared) {
+            const auto previous = data.value(own, data.value(shared, 0U));
+            const bool useOwn = BMOverride(after, currentName, key) != nullptr;
+            const auto edit = edits.find(key);
+            const auto proposed = (useOwn ? target : editingPrimary) && edit != edits.end()
+                ? (edit->second.empty() ? 0U : std::stoul(edit->second))
+                : data.value(useOwn ? own : shared, 0U);
+            return proposed > BMMaxWireFrequency && (proposed != previous || newlyEnabled);
+        };
+        if (invalidFrequency("RxFreq", ck.rxfreq, primaryKeys.rxfreq))
+            return BMEffectiveFrequencyError("RxFreq");
+        if (invalidFrequency("TxFreq", ck.txfreq, primaryKeys.txfreq))
+            return BMEffectiveFrequencyError("TxFreq");
+
+        if (target)
+        {
+            targetFound = true;
+            // Do not turn an unchanged suffix or name-derived DMR ID into an override.
+            if (data.value(ck.dmrid, 0U) != std::stoul(id))
+                edits["DmrId"] = id;
+        }
+        if (!(target ? enabled : wasEnabled))
+            continue;
+        auto oldModules = wasEnabled ? BMClientModules(data, n) : std::set<char>{};
+        auto modules = target ? std::set<char>{module} : oldModules;
+        assignments.push_back({BMOverlapNetwork(oldAddress, oldConfiguredNetwork),
+                               BMOverlapNetwork(address, configuredNetwork),
+                               std::move(oldModules), std::move(modules)});
+    }
+    if (!targetFound)
+        return BMError("Client not found");
+    for (size_t i = 0; i < assignments.size(); ++i)
+    {
+        for (size_t j = i + 1; j < assignments.size(); ++j)
+        {
+            const auto &a = assignments[i], &b = assignments[j];
+            if (!BMCrossNetwork(a.afterNetwork, b.afterNetwork))
+                continue;
+            // Reject a newly shared module, not an unrelated save on a legacy overlap.
+            const bool alreadyCrossNetwork = BMCrossNetwork(a.beforeNetwork, b.beforeNetwork);
+            for (const char m : a.afterModules)
+                if (b.afterModules.count(m) &&
+                    !(alreadyCrossNetwork && a.beforeModules.count(m) && b.beforeModules.count(m)))
+                    return BMError("Cross-network module conflict: Module " + std::string(1, m) +
+                                   " would be assigned to both " + a.afterNetwork + " and " + b.afterNetwork);
+        }
+    }
+
+    std::string extra;
+    for (const auto &edit : edits)
+    {
+        if (seen[edit.first] > 1)
+            return BMError("Duplicate client setting; edit refused");
+        if (seen[edit.first] == 0 && !edit.second.empty())
+            extra += edit.first + " = " + edit.second + newline;
+    }
+
+    // Keep untouched bytes (including non-target sections and EOF) and retain
+    // the whitespace and inline comment of assignments whose values change.
+    std::string updated;
+    inside = false;
+    for (size_t pos = 0; pos < original.size();)
+    {
+        const auto nl = original.find('\n', pos);
+        const auto end = nl == std::string::npos ? original.size() : nl + 1;
+        auto line = original.substr(pos, end - pos);
+        pos = end;
+        std::string section;
+        if (BMClientIniHeader(line, section))
+        {
+            inside = end == headerEnd;
+            updated += line;
+            if (inside && !extra.empty())
+            {
+                if (nl == std::string::npos)
+                    updated += newline;
+                updated += extra;
+            }
+            continue;
+        }
+        if (inside)
+        {
+            const auto edit = edits.find(BMClientIniKey(line));
+            if (edit != edits.end())
+            {
+                const auto start = line.find('=') + 1;
+                const auto comment = line.find('#', start);
+                if (edit->second.empty())
+                {
+                    if (comment != std::string::npos)
+                        updated += line.substr(0, line.find_first_not_of(BMIniWhitespace)) + line.substr(comment);
+                    continue;
+                }
+                const auto sep = comment == std::string::npos ? line.size() : comment;
+                auto first = start;
+                while (first < sep && line[first] != '\r' && line[first] != '\n' &&
+                       std::isspace(static_cast<unsigned char>(line[first])))
+                    ++first;
+                auto last = sep;
+                while (last > first && std::isspace(static_cast<unsigned char>(line[last - 1])))
+                    --last;
+                if (first == last && comment != std::string::npos)
+                    line.insert(first, edit->second + " ");
+                else
+                    line.replace(first, last - first, edit->second);
+            }
+        }
+        updated += line;
+    }
+    return BMCommitConfig(path, original, updated);
+}
+
 json BMConfigSave(const json &cmd)
 {
     std::lock_guard<std::mutex> lock(bmConfigMutex);
@@ -376,10 +965,10 @@ json BMConfigSave(const json &cmd)
     const bool enabled = cmd.value("enabled", true);
     const bool create = cmd.value("create", false);
 
-    const auto requestedNetwork =
-        cmd.value("network", std::string("brandmeister.network"));
+    const auto requestedNetwork = create
+        ? cmd.value("network", std::string("brandmeister.network")) : std::string();
 
-    if (requestedNetwork != "brandmeister.network" &&
+    if (create && requestedNetwork != "brandmeister.network" &&
         requestedNetwork != "amcomm.network")
         return BMError("Unsupported DMR network");
 
@@ -398,7 +987,7 @@ json BMConfigSave(const json &cmd)
             return BMError("AmComm password must be 1-128 printable ASCII characters without spaces, # or ;");
     }
 
-    if (!BMValidName(name))
+    if (!BMValidName(name) && (create || !MmdvmClientInstance(name)))
         return BMError("Invalid client name");
 
     if (!std::regex_match(id, std::regex("[1-9][0-9]{6,8}")))
@@ -435,310 +1024,137 @@ json BMConfigSave(const json &cmd)
             "Configuration has changed. Refresh bridges "
             "before saving again.");
 
-
-
-    
-    
     CConfigure savedConfig;
-
     if (savedConfig.ReadData(path))
         return BMError("Unable to read saved configuration");
-
     const auto savedData = savedConfig.GetDataCopy();
 
-    std::string effectiveNetwork = requestedNetwork;
-
-    // Existing clients retain their configured network.
-    if (!create)
+    BMClientOverrides edits;
+    if (!create && cmd.contains("settings"))
     {
-        for (unsigned n = 1;
-             n <= MMDVMCLI_MAX_INSTANCES; ++n)
+        const auto &settings = cmd.at("settings");
+        if (!settings.is_object() || settings.size() > BMClientEditorFields.size() + 2)
+            return BMError("Client settings must be an object of supported INI fields");
+        for (auto it = settings.begin(); it != settings.end(); ++it)
+        {
+            const auto &key = it.key();
+            if (!BMClientEditorFields.count(key) && !BMIsSecret(key))
+                return BMError("Unsupported client setting");
+            if (!it.value().is_string())
+                return BMError("Client setting " + key + " must be a string");
+            const auto &value = it.value().get_ref<const std::string &>();
+            if (BMIsSecret(key) && value.empty())
+                continue;
+            if (const auto *error = BMClientValueError(key, value, savedData))
+                return BMError("Invalid " + key + ": " + error);
+            edits.emplace(key, value);
+        }
+    }
+    if (!create)
+        return BMSaveExistingClient(path, original, savedData, name, id, "TG" + tg, module[0], ts, enabled, std::move(edits));
+
+    constexpr char amcommMaster[] = "3103.amcomm.network";
+    const auto createMaster = requestedNetwork == "amcomm.network" ? std::string(amcommMaster) :
+        MmdvmClientNetwork(savedData.value(MmdvmClientKeys(1).address, std::string()), "");
+    if (BMMasterNetworkConflict(createMaster, requestedNetwork))
+        return BMError("Network must match the known master domain for the new client");
+
+    // Keep BrandMeister and AmComm on separate modules when adding clients.
+    if (enabled)
+    {
+        const auto primaryKeys = MmdvmClientKeys(1);
+        if (savedData.value(primaryKeys.rxfreq, 0U) > BMMaxWireFrequency)
+            return BMEffectiveFrequencyError("RxFreq");
+        if (savedData.value(primaryKeys.txfreq, 0U) > BMMaxWireFrequency)
+            return BMEffectiveFrequencyError("TxFreq");
+
+        const auto network = BMOverlapNetwork(createMaster, requestedNetwork);
+        for (unsigned n = 1; n <= MMDVMCLI_MAX_INSTANCES; ++n)
         {
             const auto ck = MmdvmClientKeys(n);
-
-            const auto clientName = savedData.value(
-                MmdvmClientNameKey(n),
-                MmdvmClientDefaultName(n));
-
-            if (clientName != name)
+            if (!savedData.value(ck.enable, false) ||
+                savedData.value(MmdvmClientNameKey(n), MmdvmClientDefaultName(n)) == name)
                 continue;
+            const auto otherNetwork = BMOverlapNetwork(savedData.value(ck.address, std::string()),
+                                                       savedData.value(ck.network, std::string()));
+            if (BMCrossNetwork(network, otherNetwork) && BMClientModules(savedData, n).count(module[0]))
+                return BMError("Cross-network module conflict: Module " + module +
+                               " is already assigned to " + otherNetwork);
+        }
+    }
 
-            effectiveNetwork = MmdvmClientNetwork(
-                savedData.value(ck.network, std::string()),
-                savedData.value(ck.address, std::string()));
-
+    std::map<std::string, unsigned> clientSlots;
+    std::set<unsigned> usedSlots{1};
+    for (unsigned n = 2; n <= MMDVMCLI_MAX_INSTANCES; ++n)
+    {
+        const auto key = MmdvmClientNameKey(n);
+        if (savedData.contains(key))
+        {
+            clientSlots[savedData.at(key).get<std::string>()] = n;
+            usedSlots.insert(n);
+        }
+        else if (savedData.contains(MmdvmClientKeys(n).enable))
+            usedSlots.insert(n);
+    }
+    unsigned newSlot = 0;
+    for (unsigned n = 2; n <= MMDVMCLI_MAX_INSTANCES; ++n)
+    {
+        if (!usedSlots.count(n) && !g_Reflector.GetProtocols().IsMmdvmSlotRetired(n))
+        {
+            newSlot = n;
             break;
         }
     }
+    if (!newSlot)
+        return BMError("No available client slots; retired slots are reserved until restart");
 
-    // Keep BrandMeister and AmComm on separate modules.
-    if (enabled)
-    {
-        for (unsigned n = 1;
-             n <= MMDVMCLI_MAX_INSTANCES; ++n)
-        {
-            const auto ck = MmdvmClientKeys(n);
-
-            if (!savedData.value(ck.enable, false))
-                continue;
-
-            const auto clientName = savedData.value(
-                MmdvmClientNameKey(n),
-                MmdvmClientDefaultName(n));
-
-            if (clientName == name)
-                continue;
-
-            const auto otherNetwork = MmdvmClientNetwork(
-                savedData.value(ck.network, std::string()),
-                savedData.value(ck.address, std::string()));
-
-            const bool conflict =
-                (effectiveNetwork == "brandmeister.network" &&
-                 otherNetwork == "amcomm.network") ||
-                (effectiveNetwork == "amcomm.network" &&
-                 otherNetwork == "brandmeister.network");
-
-            if (!conflict)
-                continue;
-
-            const auto prefix =
-                MmdvmClientPrefix(n) + "TG";
-
-            for (auto it = savedData.begin();
-                 it != savedData.end(); ++it)
-            {
-                if (it.key().compare(
-                        0, prefix.size(), prefix) != 0)
-                    continue;
-
-                if (!it.value().is_string())
-                    continue;
-
-                const auto mapping =
-                    it.value().get<std::string>();
-
-                if (!mapping.empty() &&
-                    mapping[0] == module[0])
-                    return BMError(
-                        "Cross-network module conflict: Module " +
-                        module + " is already assigned to " +
-                        otherNetwork);
-            }
-        }
-    }
-
-// Protect clients with multiple static mappings.
-    if (!create)
-    {
-        std::istringstream check(original);
-        std::string row, currentSection;
-        unsigned mappingCount = 0;
-
-        while (std::getline(check, row))
-        {
-            std::string header;
-
-            if (BMSectionName(row, header))
-            {
-                currentSection = header;
-                continue;
-            }
-
-            if (currentSection != name)
-                continue;
-
-            auto text = BMTrim(row);
-            auto eq = text.find('=');
-
-            if (eq == std::string::npos)
-                continue;
-
-            auto key = BMTrim(text.substr(0, eq));
-
-            if (key == "TS1" || key == "TS2")
-                return BMError(
-                    "Client uses advanced timeslot mappings. "
-                    "Editing is not supported yet");
-
-            if (std::regex_match(
-                    key, std::regex("TG[0-9]+")))
-                ++mappingCount;
-        }
-
-        if (mappingCount > 1)
-            return BMError(
-                "Client has multiple static talkgroups. "
-                "Editing is not supported yet");
-    }
-
-std::istringstream input(original);
+    std::istringstream input(original);
     std::ostringstream output;
-
     std::string line, section;
-    bool found = false;
-    bool inside = false;
     unsigned clients = 0;
-
-    std::map<std::string, unsigned> clientSlots;
-    std::set<unsigned> usedSlots;
-
-    usedSlots.insert(1);
-
-    for (unsigned n = 2;
-         n <= MMDVMCLI_MAX_INSTANCES; ++n)
-    {
-        const auto key = MmdvmClientNameKey(n);
-
-        if (savedData.contains(key))
-        {
-            clientSlots[savedData.at(key)
-                .get<std::string>()] = n;
-
-            usedSlots.insert(n);
-        }
-        else if (savedData.contains(
-                     MmdvmClientKeys(n).enable))
-        {
-            usedSlots.insert(n);
-        }
-    }
-
-    unsigned newSlot = 0;
-
-    if (create)
-    {
-        for (unsigned n = 2;
-             n <= MMDVMCLI_MAX_INSTANCES; ++n)
-        {
-            if (!usedSlots.count(n) &&
-                !g_Reflector.GetProtocols().IsMmdvmSlotRetired(n))
-            {
-                newSlot = n;
-                break;
-            }
-        }
-
-        if (!newSlot)
-            return BMError("No available client slots; retired slots are reserved until restart");
-    }
-
-
-
-    auto writeSettings = [&]() {
-
-        if (create)
-        {
-            output << "Instance = " << newSlot << "\n";
-            output << "Network = "
-                   << requestedNetwork << "\n";
-
-            if (requestedNetwork == "amcomm.network")
-            {
-                output << "MasterAddress = 3103.amcomm.network\n";
-                output << "MasterPort = 62031\n";
-                output << "Password = " << bridgePassword << "\n";
-                output << "BlockProtocols = MMDVMClient\n";
-            }
-        }
-
-
-        output << "Enable = "
-               << (enabled ? "true" : "false") << "\n";
-        output << "DmrId = " << id << "\n";
-        output << "TG" << tg << " = "
-               << module << ",TS" << ts << "\n";
-    };
-
     while (std::getline(input, line))
     {
         std::string nextSection;
-
         if (BMSectionName(line, nextSection))
         {
-            inside = false;
             section = nextSection;
-
-            if (clientSlots.count(section))
-                output << line << "\n"
-                       << "Instance = "
-                       << clientSlots.at(section)
-                       << "\n";
-
-
-
+            if (section == name)
+                return BMError("Client already exists");
             if (BMValidName(section))
                 ++clients;
-
-            if (section == name)
+            if (clientSlots.count(section))
             {
-                if (found || create)
-                    return BMError("Client already exists");
-
-                found = true;
-                inside = true;
-
-                if (!clientSlots.count(section))
-                    output << line << "\n";
-
-                writeSettings();
+                output << line << "\n" << "Instance = " << clientSlots.at(section) << "\n";
                 continue;
             }
         }
-
-        
         if (clientSlots.count(section))
         {
-            auto eq = line.find('=');
-
-            if (eq != std::string::npos &&
-                BMTrim(line.substr(0, eq)) == "Instance")
-                continue;
-
-            if (!nextSection.empty() && section != name)
+            const auto eq = line.find('=');
+            if (eq != std::string::npos && BMTrim(line.substr(0, eq)) == "Instance")
                 continue;
         }
-
-if (inside)
-        {
-            auto text = BMTrim(line);
-            auto eq = text.find('=');
-
-            if (eq != std::string::npos)
-            {
-                auto key = BMTrim(text.substr(0, eq));
-
-                if (key == "Enable" ||
-                    key == "DmrId" ||
-                    key == "TS1" ||
-                    key == "TS2" ||
-                    std::regex_match(
-                        key, std::regex("TG[0-9]+")))
-                    continue;
-            }
-        }
-
         output << line << "\n";
     }
-
-    if (!found)
+    if (clients >= MMDVMCLI_MAX_INSTANCES)
+        return BMError("Maximum clients reached");
+    if (name == "MMDVMClient")
+        return BMError("Primary client must already exist");
+    output << "\n[" << name << "]\n"
+           << "Instance = " << newSlot << "\n"
+           << "Network = " << requestedNetwork << "\n";
+    if (requestedNetwork == "amcomm.network")
     {
-        if (!create)
-            return BMError("Client not found");
-
-        if (clients >= MMDVMCLI_MAX_INSTANCES)
-            return BMError("Maximum clients reached");
-
-        if (name == "MMDVMClient")
-            return BMError("Primary client must already exist");
-
-        output << "\n[" << name << "]\n";
-        writeSettings();
+        output << "MasterAddress = " << amcommMaster << "\n"
+               << "MasterPort = 62031\n"
+               << "Password = " << bridgePassword << "\n"
+               << "BlockProtocols = MMDVMClient\n";
     }
-
+    output << "Enable = " << (enabled ? "true" : "false") << "\n"
+           << "DmrId = " << id << "\n"
+           << "TG" << tg << " = " << module << ",TS" << ts << "\n";
     return BMCommitConfig(path, original, output.str());
 }
-
 
 
 static json BMClientSettings(json data, bool mappings)
@@ -861,6 +1277,7 @@ json BMConfigList()
 
     const auto data = cachedData;
     const auto running = g_Configure.GetDataCopy();
+    const auto sections = BMReadClientSections(content);
 
     json clients = json::array();
 
@@ -879,15 +1296,29 @@ json BMConfigList()
                 nameKey, MmdvmClientDefaultName(n))},
             {"enabled", data.value(ck.enable, false)},
             {"dmrid", data.value(ck.dmrid, 0U)},
-            {"master", data.value(
-                ck.address, std::string())},
-            
-{"network", MmdvmClientNetwork(
-    data.value(ck.network, std::string()),
-    data.value(ck.address, std::string()))},
-{"talkgroups", json::array()}
-
+            {"master", data.value(ck.address, std::string())},
+            {"network", MmdvmClientNetwork(
+                data.value(ck.network, std::string()),
+                data.value(ck.address, std::string()))},
+            {"talkgroups", json::array()}
         };
+
+        const auto name = client["name"].get<std::string>();
+        // Prefill effective non-secret values. Saving writes only explicitly
+        // submitted keys, not the other values inherited by this row.
+        auto settings = json::object();
+        for (const auto &field : BMClientEditorFields)
+            settings[field.first] = BMResolvedField(sections, name, field.first, field.second);
+        client["settings"] = std::move(settings);
+        client["network_override"] = BMOverride(sections, name, "Network") != nullptr;
+        client["master_override"] = BMOverride(sections, name, "MasterAddress") != nullptr;
+        client["password_set"] = !BMResolvedField(sections, name, "Password", BMInheritance::Named).empty();
+        auto apiKey = BMOverride(sections, name, "BrandMeisterApiKey");
+        if (!apiKey && n > 1 && BMOverride(sections, "MMDVMClient", "MasterAddress") &&
+            BMEffectiveNetwork(sections, "MMDVMClient") == BMEffectiveNetwork(sections, name))
+            apiKey = BMOverride(sections, "MMDVMClient", "BrandMeisterApiKey");
+        client["api_key_set"] = apiKey && !apiKey->empty();
+        client["missing_settings"] = BMMissingClientSettings(sections, name);
 
         const auto prefix = MmdvmClientPrefix(n) + "TG";
 
@@ -1129,6 +1560,44 @@ json BMConfigRemove(const json &cmd)
 // Read-only configuration inventory. Never serialize raw INI or arbitrary keys.
 static std::string BMGeneralPolicy(const std::string &, const std::string &);
 
+enum class BMPrivateRead { missing, unsafe, ok };
+
+static BMPrivateRead BMReadPrivateFile(const std::string &path, std::string &bytes)
+{
+    constexpr size_t limit = 65536;
+    const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? BMPrivateRead::missing : BMPrivateRead::unsafe;
+    struct ReadFD { int fd; ~ReadFD() { close(fd); } } reader{fd};
+    struct stat st {};
+    if (fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_uid != 0 || st.st_nlink != 1 ||
+        (st.st_mode & 0077) || st.st_size > static_cast<off_t>(limit)) return BMPrivateRead::unsafe;
+    bytes.clear();
+    char buffer[4096];
+    while (true)
+    {
+        const auto n = read(fd,buffer,sizeof(buffer));
+        if (n == 0) return BMPrivateRead::ok;
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 || bytes.size() + static_cast<size_t>(n) > limit) return BMPrivateRead::unsafe;
+        bytes.append(buffer,static_cast<size_t>(n));
+    }
+}
+
+static bool BMIsModuleDescription(const std::string &section, const std::string &key)
+{
+    return section == "Modules" && key.size() == 12 && key.compare(0,11,"Description") == 0 &&
+        key.back() >= 'A' && key.back() <= 'Z';
+}
+
+// Mirror CConfigure's header recognition without trimming the section name.
+static bool BMGeneralSectionName(const std::string &text, std::string &section)
+{
+    if (text.size() < 3 || text.front() != '[') return false;
+    const auto end = text.find(']');
+    section = text.substr(1, end == std::string::npos ? end : end - 1);
+    return true;
+}
+
 static json BMRunningModuleProtocols()
 {
     json result=json::object();
@@ -1193,12 +1662,7 @@ json BMGeneralConfigList()
     {
         auto text = BMTrim(line);
         if (text.empty() || text.front() == '#' || text.front() == ';') continue;
-        if (text.front() == '[')
-        {
-            const auto end = text.find(']');
-            section = text.substr(1, end == std::string::npos ? end : end - 1);
-            continue;
-        }
+        if (BMGeneralSectionName(text,section)) continue;
         auto eq = text.find('=');
         if (eq == std::string::npos) continue;
         auto key = BMTrim(text.substr(0, eq));
@@ -1210,6 +1674,9 @@ json BMGeneralConfigList()
         if (comment != std::string::npos) value.resize(comment);
         values[section][key] = BMTrim(value);
     }
+    const auto runningDescriptions = g_Reflector.GetModuleDescriptions();
+    for (auto it = runningDescriptions.begin(); it != runningDescriptions.end(); ++it)
+        values["Modules"].emplace("Description" + it.key(), "Module " + it.key());
     json groups = json::array();
     for (const auto &group : allowed)
     {
@@ -1217,14 +1684,22 @@ json BMGeneralConfigList()
         auto found = values.find(group.first);
         if (found != values.end())
             for (const auto &entry : found->second)
+            {
+                if (BMIsModuleDescription(group.first,entry.first) &&
+                    !g_Reflector.IsValidModule(entry.first.back())) continue;
                 settings.push_back({{"key", entry.first}, {"value", entry.second}, {"policy",BMGeneralPolicy(group.first,entry.first)}});
+            }
         if (!settings.empty()) groups.push_back({{"section", group.first}, {"settings", settings}});
     }
+    std::string draftBytes;
+    const auto draftRead = BMReadPrivateFile(path + ".general-draft.json",draftBytes);
     return {{"status", "ok"}, {"revision", BMRevision(content)},
             {"source", "saved"}, {"groups", groups},
-            {"draft_exists",fs::exists(path + ".general-draft.json")},
+            {"draft_exists",draftRead != BMPrivateRead::missing},
+            {"draft_revision",draftRead == BMPrivateRead::ok ? BMRevision(draftBytes) : std::string()},
             {"running_dynamic_timeout",g_Configure.GetDataCopy().value(g_Keys.mmdvm.dynamictimeout,0U)},
-            {"running_module_protocols",BMRunningModuleProtocols()}};
+            {"running_module_protocols",BMRunningModuleProtocols()},
+            {"running_module_descriptions",runningDescriptions}};
 }
 
 // General configuration editing is deliberately allowlisted. Restart-only
@@ -1235,7 +1710,7 @@ static std::string BMGeneralPolicy(const std::string &section, const std::string
     if (section == "Names" && (key == "Sponsor" || key == "Country")) return "restart";
     if (section == "Modules" && key == "Modules") return "restart";
     if (section == "Modules" && std::regex_match(key, std::regex("Protocols[A-Z]"))) return "live";
-    if (section == "Modules" && std::regex_match(key, std::regex("Description[A-Z]"))) return "restart";
+    if (BMIsModuleDescription(section,key)) return "live";
     static const std::set<std::string> protocols = {"DCS", "DExtra", "DPlus", "G3", "MMDVM", "DMRPlus", "M17", "YSF", "P25", "NXDN", "URF", "XLXPeer"};
     if (protocols.count(section) && (key == "Enable" || (key == "Port" && section != "G3"))) return "restart";
     // Expanded settings are deliberately restart-only until activation coverage exists.
@@ -1328,10 +1803,8 @@ static json BMGeneralConfigEditLocked(const json &cmd)
     const auto draft = path + ".general-draft.json";
     if (action == "load")
     {
-        struct stat draftStat {};
-        if (lstat(draft.c_str(), &draftStat) || !S_ISREG(draftStat.st_mode) || draftStat.st_uid != 0 || (draftStat.st_mode & 0077) || draftStat.st_size > 65536) return BMError("No safe draft available");
         std::string payload;
-        if (!BMReadFile(draft,payload)) return BMError("Cannot read draft");
+        if (BMReadPrivateFile(draft,payload) != BMPrivateRead::ok) return BMError("No safe draft available");
         auto saved = json::parse(payload, nullptr, false);
         if (!saved.is_object() || saved.value("revision",std::string()) != revision || !saved.contains("changes") || !saved["changes"].is_array() || saved["changes"].size() > 64) return BMError("Draft is stale or invalid; discard and recreate it");
         json changes = json::array();
@@ -1344,10 +1817,26 @@ static json BMGeneralConfigEditLocked(const json &cmd)
         }
         return {{"status","ok"},{"changes",changes},{"message","Draft loaded; no active configuration change"}};
     }
+    std::string expectedDraft;
+    auto draftMatches = [&] {
+        std::string bytes;
+        const auto status = BMReadPrivateFile(draft,bytes);
+        if (status == BMPrivateRead::missing) return expectedDraft.empty();
+        return status == BMPrivateRead::ok && expectedDraft == BMRevision(bytes);
+    };
+    if (action == "stage" || action == "discard")
+    {
+        const auto token = cmd.find("draft_revision");
+        if (token == cmd.end() || !token->is_string()) return BMError("Draft revision required. Refresh first.");
+        expectedDraft = token->get<std::string>();
+        if (!draftMatches()) return BMError("Draft changed or unavailable. Refresh first.");
+    }
     if (action == "discard")
     {
         if (unlink(draft.c_str()) && errno != ENOENT) return BMError("Cannot discard draft");
-        return BMOk("Draft discarded; active INI unchanged");
+        auto result = BMOk("Draft discarded; active INI unchanged");
+        result["draft_revision"] = "";
+        return result;
     }
     if (action != "validate" && action != "stage" && action != "apply") return BMError("Unsupported action");
     if (!cmd.contains("changes") || !cmd["changes"].is_array() || cmd["changes"].empty() || cmd["changes"].size() > 64)
@@ -1362,6 +1851,8 @@ static json BMGeneralConfigEditLocked(const json &cmd)
         const auto value = change["value"].get<std::string>();
         if (!BMGeneralValue(section,key,value)) return BMError("Unsupported setting or invalid value");
         if (!edits.emplace(std::make_pair(section,key),value).second) return BMError("Duplicate change");
+        if (BMIsModuleDescription(section,key) &&
+            !g_Reflector.IsValidModule(key.back())) return BMError("Module is not active");
         if (section=="Modules" && key.compare(0,9,"Protocols")==0)
         {
             if (!g_Reflector.IsValidModule(key[9])) return BMError("Module is not active");
@@ -1445,38 +1936,68 @@ static json BMGeneralConfigEditLocked(const json &cmd)
     }
     // Preserve every unmodified byte, including comments and line endings.
     std::map<std::pair<std::string,std::string>, unsigned> seen;
-    std::string updated, section;
+    std::string updated, section, moduleEol;
+    size_t moduleSections = 0, moduleHeaderEnd = std::string::npos;
+    unsigned moduleMembershipKeys = 0;
     for (size_t pos = 0; pos < original.size();)
     {
         const auto nl = original.find('\n',pos);
         const auto end = nl == std::string::npos ? original.size() : nl+1;
         std::string line = original.substr(pos,end-pos);
         pos = end;
-        std::string header;
-        if (BMSectionName(line,header)) section = header;
+        const auto text = BMTrim(line);
+        if (BMGeneralSectionName(text,section))
+        {
+            if (section == "Modules")
+            {
+                ++moduleSections;
+                if (nl != std::string::npos && text.find(']') != std::string::npos)
+                {
+                    moduleHeaderEnd = updated.size() + line.size();
+                    moduleEol = line.size() > 1 && line[line.size()-2] == '\r' ? "\r\n" : "\n";
+                }
+            }
+        }
         else
         {
-            const auto text = BMTrim(line);
             const auto eq = line.find('=');
             if (!text.empty() && text.front() != '#' && text.front() != ';' && eq != std::string::npos)
             {
                 auto id = std::make_pair(section,BMTrim(line.substr(0,eq)));
+                if (id.first == "Modules" && id.second == "Modules") ++moduleMembershipKeys;
                 auto edit = edits.find(id);
                 if (edit != edits.end())
                 {
                     ++seen[id];
                     size_t begin = eq+1;
-                    while (begin < line.size() && (line[begin]==' ' || line[begin]=='\t')) ++begin;
+                    while (begin < line.size() && line[begin]!='\r' && line[begin]!='\n' &&
+                           std::isspace(static_cast<unsigned char>(line[begin]))) ++begin;
                     size_t finish = line.find('#',begin);
                     if (finish == std::string::npos) finish = line.size();
-                    while (finish > begin && (line[finish-1]==' ' || line[finish-1]=='\t' || line[finish-1]=='\r' || line[finish-1]=='\n')) --finish;
+                    while (finish > begin && std::isspace(static_cast<unsigned char>(line[finish-1]))) --finish;
                     line.replace(begin,finish-begin,edit->second);
                 }
             }
         }
         updated += line;
     }
-    for (const auto &edit : edits) if (seen[edit.first] != 1) return BMError("Setting missing or duplicated; edit refused");
+    std::string missingDescriptions;
+    for (const auto &edit : edits)
+    {
+        const auto count = seen[edit.first];
+        if (BMIsModuleDescription(edit.first.first,edit.first.second))
+        {
+            if (moduleSections != 1 || moduleHeaderEnd == std::string::npos || moduleMembershipKeys != 1)
+                return BMError("Ambiguous Modules section");
+            if (count == 0)
+            {
+                missingDescriptions += edit.first.second + " = " + edit.second + moduleEol;
+                continue;
+            }
+        }
+        if (count != 1) return BMError("Setting missing or duplicated; edit refused");
+    }
+    if (!missingDescriptions.empty()) updated.insert(moduleHeaderEnd,missingDescriptions);
     if (!additions.empty()) {
         // Never activate dormant per-module settings implicitly. Reject any
         // existing module-specific definitions, including commented-in TG keys.
@@ -1541,8 +2062,21 @@ static json BMGeneralConfigEditLocked(const json &cmd)
         auto disk = saved.GetDataCopy();
         auto running = g_Configure.GetDataCopy();
         if (disk != running) return BMError("Saved and running configuration differ; resolve pending changes before live apply");
+        const bool namesOnly = std::all_of(edits.begin(), edits.end(), [](const auto &edit) {
+            return BMIsModuleDescription(edit.first.first, edit.first.second);
+        });
+        if (namesOnly)
+            for (const auto &edit : edits)
+                running[g_Keys.modules.descriptor[edit.first.second.back() - 'A']] = edit.second;
         auto result = BMCommitConfig(path,original,updated);
         if (result.value("status",std::string()) != "ok") return result;
+        if (namesOnly)
+        {
+            // Serialized with SIGHUP by BMConfigMutex. Publish only after the
+            // validated, revision-checked write succeeds; do not run reload hooks.
+            g_Configure.SetData(std::move(running));
+            return {{"status","ok"},{"message","Module names saved and applied"},{"revision",BMRevision(updated)},{"restart_required",false},{"changes",preview}};
+        }
         if (kill(getpid(),SIGHUP) != 0) return BMError("Saved and backed up, but reload signal failed");
         return {{"status","ok"},{"message","Saved and backed up; reload requested"},{"revision",BMRevision(updated)},{"restart_required",false},{"changes",preview}};
     }
@@ -1553,18 +2087,22 @@ static json BMGeneralConfigEditLocked(const json &cmd)
     if (!valid) return BMError("Configuration validation failed; active INI unchanged");
     std::string current;
     if (!BMReadFile(path,current) || current != original) return BMError("Configuration changed during validation");
+    const auto candidateRevision = BMRevision(updated);
+    json result={{"status","ok"},{"restart_required",restart},{"revision",revision},
+        {"candidate_revision",candidateRevision},{"changes",preview},
+        {"message",action == "stage" ? "Draft saved separately; active INI unchanged" : "Candidate validated; active INI unchanged"}};
     if (action == "stage")
     {
         // Store only the allowlisted patch, never a copy of the secret-bearing INI.
-        json sanitized = json::array();
-        for (const auto &edit : edits) sanitized.push_back({{"section",edit.first.first},{"key",edit.first.second},{"value",edit.second}});
-        json draftData={{"revision",revision},{"changes",sanitized},{"restart_required",restart}};
-        if (membership != edits.end()) draftData["candidate_revision"]=BMRevision(updated);
+        json draftData={{"revision",revision},{"changes",preview},{"restart_required",restart}};
+        if (membership != edits.end()) draftData["candidate_revision"]=candidateRevision;
         const auto payload = draftData.dump(2) + "\n";
+        result["draft_revision"] = BMRevision(payload);
         if (!BMWriteFile(temp,payload)) return BMError("Cannot write draft");
+        if (!draftMatches()) { unlink(temp.c_str()); return BMError("Draft changed or unavailable. Refresh first."); }
         if (rename(temp.c_str(),draft.c_str())) { unlink(temp.c_str()); return BMError("Cannot publish draft"); }
     }
-    return {{"status","ok"},{"restart_required",restart},{"revision",revision},{"candidate_revision",BMRevision(updated)},{"changes",preview},{"message",action == "stage" ? "Draft saved separately; active INI unchanged" : "Candidate validated; active INI unchanged"}};
+    return result;
 }
 
 json BMGeneralConfigEdit(const json &cmd)
@@ -1681,7 +2219,7 @@ json BMGeneralActivation(const json &cmd)
     }
     if (action!="review" && action!="activate") return BMError("Unsupported activation action");
     std::string original,raw;
-    if (!BMReadFile(path,original) || !readPrivate(path+".general-draft.json",raw)) return BMError("No safe draft available");
+    if (!BMReadFile(path,original) || BMReadPrivateFile(path+".general-draft.json",raw) != BMPrivateRead::ok) return BMError("No safe draft available");
     const auto revision=BMRevision(original), draftRevision=BMRevision(raw);
     auto d=json::parse(raw,nullptr,false);
     if (!d.is_object() || d.value("revision",std::string())!=revision || !d.value("restart_required",false) || !d.contains("changes") || !d["changes"].is_array() || d["changes"].empty() || d["changes"].size()>12)

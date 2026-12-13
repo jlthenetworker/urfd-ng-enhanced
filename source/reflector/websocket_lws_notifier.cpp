@@ -70,17 +70,15 @@ static nlohmann::json BuildInitialConnectPayload()
 	g_Reflector.ReleaseClients();
 
 	payload["modules"] = nlohmann::json::array();
-	auto modules = g_Configure.GetString(g_Keys.modules.modules);
-	for (char module : modules)
+	const auto descriptions = g_Reflector.GetModuleDescriptions();
+	for (char module : g_Reflector.GetModules())
 	{
 		if (module < 'A' || module > 'Z')
 			continue;
 
 		nlohmann::json moduleEntry = nlohmann::json::object();
 		moduleEntry["name"] = std::string(1, module);
-		auto descKey = g_Keys.modules.descriptor[module - 'A'];
-		if (g_Configure.Contains(descKey))
-			moduleEntry["description"] = g_Configure.GetString(descKey);
+		moduleEntry["description"] = descriptions.at(std::string(1, module));
 
 		moduleEntry["echo"] = g_Configure.Contains(g_Keys.echo.module) && g_Configure.GetString(g_Keys.echo.module)[0] == module;
 
@@ -178,6 +176,7 @@ static nlohmann::json BuildReflectorSnapshot()
 	snapshot["last_heard"] = nlohmann::json::array();
 	snapshot["open_channels"] = nlohmann::json::array();
 	snapshot["peers"] = nlohmann::json::array();
+	snapshot["module_descriptions"] = g_Reflector.GetModuleDescriptions();
 
 	// transcoding follows tcd (Modules = auto): the modules transcoded now
 	std::string transcoded;

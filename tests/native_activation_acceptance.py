@@ -60,13 +60,16 @@ def main():
     def stage(section,key,value):
         rev = m.sha(m.private(INI))
         changes = [{'section':section,'key':key,'value':value}]
-        for action in ('validate','stage'):
-            response = api('general_config_edit',action=action,revision=rev,changes=changes)
-            require(response.get('status') == 'ok', 'Native '+action+' failed: '+str(response.get('message','')))
+        state = api('general_config_list')
+        require(state.get('status') == 'ok' and state.get('revision') == rev, 'Saved configuration inventory mismatch')
+        validate = api('general_config_edit',action='validate',revision=rev,changes=changes)
+        require(validate.get('status') == 'ok', 'Native validate failed: '+str(validate.get('message','')))
+        staged = api('general_config_edit',action='stage',revision=rev,draft_revision=state['draft_revision'],changes=changes)
+        require(staged.get('status') == 'ok', 'Native stage failed: '+str(staged.get('message','')))
         require(m.sha(m.private(INI)) == rev, 'Stage changed active INI')
         review = api('general_config_activation',action='review')
         require(review.get('status')=='ok' and review.get('revision')==rev, 'Activation review failed')
-        require(review.get('draft_revision')==m.sha(m.private(draft)), 'Draft revision mismatch')
+        require(review.get('draft_revision')==staged.get('draft_revision')==m.sha(m.private(draft)), 'Draft revision mismatch')
         args = {'action':'activate','revision':rev,'draft_revision':review['draft_revision']}
         require(api('general_config_activation',**args,confirmation='WRONG').get('status')!='ok' and not queue.exists(),'Missing confirmation accepted')
         bad = dict(args,draft_revision='invalid')
@@ -74,6 +77,7 @@ def main():
         response=api('general_config_activation',**args,confirmation='RESTART')
         require(response.get('status')=='ok','Activation request failed')
         require(json.loads(m.private(queue))=={'revision':rev,'draft_revision':review['draft_revision']},'Unexpected queue contents')
+        return review['draft_revision']
     def result(expected):
         require(not queue.exists() and not journal.exists(), 'Transaction did not finish')
         require(json.loads(m.private(history))[-1]['result'] == expected, 'Unexpected transaction result')
@@ -100,8 +104,8 @@ def main():
                 'Authorized activation gate did not open')
         print('[PASS] Default-off and dual authorization gates',flush=True)
         initial_pid=m.pid()
-        stage('Modules','Modules',string.ascii_uppercase)
-        require(api('general_config_edit',action='discard',revision=m.sha(original)).get('code')=='activation_busy','Queued activation did not block edit')
+        draft_revision = stage('Modules','Modules',string.ascii_uppercase)
+        require(api('general_config_edit',action='discard',revision=m.sha(original),draft_revision=draft_revision).get('code')=='activation_busy','Queued activation did not block edit')
         svc('start','urf-config-supervisor.service')
         m.wait(lambda: not queue.exists() and not journal.exists() and not draft.exists(),180)
         result('ACTIVATED')
@@ -116,7 +120,7 @@ def main():
         lock=path('.transaction.lock')
         with lock.open('rb') as held:
             fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            require(api('general_config_edit',action='discard',revision=m.sha(original)).get('code')=='activation_busy','Concurrent writer bypassed lock')
+            require(api('general_config_edit',action='discard',revision=m.sha(original),draft_revision='').get('code')=='activation_busy','Concurrent writer bypassed lock')
         print('[PASS] Concurrent configuration mutation blocked by transaction lock',flush=True)
         with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as occupied:
             occupied.bind(('127.0.0.1',0))
