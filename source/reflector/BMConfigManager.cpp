@@ -140,13 +140,13 @@ static bool BMValidName(const std::string &name)
 
 static std::string BMTrim(const std::string &s)
 {
-    const auto first = s.find_first_not_of(" \t\r\n");
+    const auto first = s.find_first_not_of(" \t\r\n\v\f");
 
     if (first == std::string::npos)
         return "";
 
     return s.substr(first,
-        s.find_last_not_of(" \t\r\n") - first + 1);
+        s.find_last_not_of(" \t\r\n\v\f") - first + 1);
 }
 
 static bool BMSectionName(const std::string &line,
@@ -1129,6 +1129,44 @@ json BMConfigRemove(const json &cmd)
 // Read-only configuration inventory. Never serialize raw INI or arbitrary keys.
 static std::string BMGeneralPolicy(const std::string &, const std::string &);
 
+enum class BMPrivateRead { missing, unsafe, ok };
+
+static BMPrivateRead BMReadPrivateFile(const std::string &path, std::string &bytes)
+{
+    constexpr size_t limit = 65536;
+    const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? BMPrivateRead::missing : BMPrivateRead::unsafe;
+    struct ReadFD { int fd; ~ReadFD() { close(fd); } } reader{fd};
+    struct stat st {};
+    if (fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_uid != 0 || st.st_nlink != 1 ||
+        (st.st_mode & 0077) || st.st_size > static_cast<off_t>(limit)) return BMPrivateRead::unsafe;
+    bytes.clear();
+    char buffer[4096];
+    while (true)
+    {
+        const auto n = read(fd,buffer,sizeof(buffer));
+        if (n == 0) return BMPrivateRead::ok;
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 || bytes.size() + static_cast<size_t>(n) > limit) return BMPrivateRead::unsafe;
+        bytes.append(buffer,static_cast<size_t>(n));
+    }
+}
+
+static bool BMIsModuleDescription(const std::string &section, const std::string &key)
+{
+    return section == "Modules" && key.size() == 12 && key.compare(0,11,"Description") == 0 &&
+        key.back() >= 'A' && key.back() <= 'Z';
+}
+
+// Mirror CConfigure's header recognition without trimming the section name.
+static bool BMGeneralSectionName(const std::string &text, std::string &section)
+{
+    if (text.size() < 3 || text.front() != '[') return false;
+    const auto end = text.find(']');
+    section = text.substr(1, end == std::string::npos ? end : end - 1);
+    return true;
+}
+
 static json BMRunningModuleProtocols()
 {
     json result=json::object();
@@ -1193,12 +1231,7 @@ json BMGeneralConfigList()
     {
         auto text = BMTrim(line);
         if (text.empty() || text.front() == '#' || text.front() == ';') continue;
-        if (text.front() == '[')
-        {
-            const auto end = text.find(']');
-            section = text.substr(1, end == std::string::npos ? end : end - 1);
-            continue;
-        }
+        if (BMGeneralSectionName(text,section)) continue;
         auto eq = text.find('=');
         if (eq == std::string::npos) continue;
         auto key = BMTrim(text.substr(0, eq));
@@ -1210,6 +1243,9 @@ json BMGeneralConfigList()
         if (comment != std::string::npos) value.resize(comment);
         values[section][key] = BMTrim(value);
     }
+    const auto runningDescriptions = g_Reflector.GetModuleDescriptions();
+    for (auto it = runningDescriptions.begin(); it != runningDescriptions.end(); ++it)
+        values["Modules"].emplace("Description" + it.key(), "Module " + it.key());
     json groups = json::array();
     for (const auto &group : allowed)
     {
@@ -1217,14 +1253,22 @@ json BMGeneralConfigList()
         auto found = values.find(group.first);
         if (found != values.end())
             for (const auto &entry : found->second)
+            {
+                if (BMIsModuleDescription(group.first,entry.first) &&
+                    !g_Reflector.IsValidModule(entry.first.back())) continue;
                 settings.push_back({{"key", entry.first}, {"value", entry.second}, {"policy",BMGeneralPolicy(group.first,entry.first)}});
+            }
         if (!settings.empty()) groups.push_back({{"section", group.first}, {"settings", settings}});
     }
+    std::string draftBytes;
+    const auto draftRead = BMReadPrivateFile(path + ".general-draft.json",draftBytes);
     return {{"status", "ok"}, {"revision", BMRevision(content)},
             {"source", "saved"}, {"groups", groups},
-            {"draft_exists",fs::exists(path + ".general-draft.json")},
+            {"draft_exists",draftRead != BMPrivateRead::missing},
+            {"draft_revision",draftRead == BMPrivateRead::ok ? BMRevision(draftBytes) : std::string()},
             {"running_dynamic_timeout",g_Configure.GetDataCopy().value(g_Keys.mmdvm.dynamictimeout,0U)},
-            {"running_module_protocols",BMRunningModuleProtocols()}};
+            {"running_module_protocols",BMRunningModuleProtocols()},
+            {"running_module_descriptions",runningDescriptions}};
 }
 
 // General configuration editing is deliberately allowlisted. Restart-only
@@ -1235,7 +1279,7 @@ static std::string BMGeneralPolicy(const std::string &section, const std::string
     if (section == "Names" && (key == "Sponsor" || key == "Country")) return "restart";
     if (section == "Modules" && key == "Modules") return "restart";
     if (section == "Modules" && std::regex_match(key, std::regex("Protocols[A-Z]"))) return "live";
-    if (section == "Modules" && std::regex_match(key, std::regex("Description[A-Z]"))) return "restart";
+    if (BMIsModuleDescription(section,key)) return "live";
     static const std::set<std::string> protocols = {"DCS", "DExtra", "DPlus", "G3", "MMDVM", "DMRPlus", "M17", "YSF", "P25", "NXDN", "URF", "XLXPeer"};
     if (protocols.count(section) && (key == "Enable" || (key == "Port" && section != "G3"))) return "restart";
     // Expanded settings are deliberately restart-only until activation coverage exists.
@@ -1328,10 +1372,8 @@ static json BMGeneralConfigEditLocked(const json &cmd)
     const auto draft = path + ".general-draft.json";
     if (action == "load")
     {
-        struct stat draftStat {};
-        if (lstat(draft.c_str(), &draftStat) || !S_ISREG(draftStat.st_mode) || draftStat.st_uid != 0 || (draftStat.st_mode & 0077) || draftStat.st_size > 65536) return BMError("No safe draft available");
         std::string payload;
-        if (!BMReadFile(draft,payload)) return BMError("Cannot read draft");
+        if (BMReadPrivateFile(draft,payload) != BMPrivateRead::ok) return BMError("No safe draft available");
         auto saved = json::parse(payload, nullptr, false);
         if (!saved.is_object() || saved.value("revision",std::string()) != revision || !saved.contains("changes") || !saved["changes"].is_array() || saved["changes"].size() > 64) return BMError("Draft is stale or invalid; discard and recreate it");
         json changes = json::array();
@@ -1344,10 +1386,26 @@ static json BMGeneralConfigEditLocked(const json &cmd)
         }
         return {{"status","ok"},{"changes",changes},{"message","Draft loaded; no active configuration change"}};
     }
+    std::string expectedDraft;
+    auto draftMatches = [&] {
+        std::string bytes;
+        const auto status = BMReadPrivateFile(draft,bytes);
+        if (status == BMPrivateRead::missing) return expectedDraft.empty();
+        return status == BMPrivateRead::ok && expectedDraft == BMRevision(bytes);
+    };
+    if (action == "stage" || action == "discard")
+    {
+        const auto token = cmd.find("draft_revision");
+        if (token == cmd.end() || !token->is_string()) return BMError("Draft revision required. Refresh first.");
+        expectedDraft = token->get<std::string>();
+        if (!draftMatches()) return BMError("Draft changed or unavailable. Refresh first.");
+    }
     if (action == "discard")
     {
         if (unlink(draft.c_str()) && errno != ENOENT) return BMError("Cannot discard draft");
-        return BMOk("Draft discarded; active INI unchanged");
+        auto result = BMOk("Draft discarded; active INI unchanged");
+        result["draft_revision"] = "";
+        return result;
     }
     if (action != "validate" && action != "stage" && action != "apply") return BMError("Unsupported action");
     if (!cmd.contains("changes") || !cmd["changes"].is_array() || cmd["changes"].empty() || cmd["changes"].size() > 64)
@@ -1362,6 +1420,8 @@ static json BMGeneralConfigEditLocked(const json &cmd)
         const auto value = change["value"].get<std::string>();
         if (!BMGeneralValue(section,key,value)) return BMError("Unsupported setting or invalid value");
         if (!edits.emplace(std::make_pair(section,key),value).second) return BMError("Duplicate change");
+        if (BMIsModuleDescription(section,key) &&
+            !g_Reflector.IsValidModule(key.back())) return BMError("Module is not active");
         if (section=="Modules" && key.compare(0,9,"Protocols")==0)
         {
             if (!g_Reflector.IsValidModule(key[9])) return BMError("Module is not active");
@@ -1445,38 +1505,68 @@ static json BMGeneralConfigEditLocked(const json &cmd)
     }
     // Preserve every unmodified byte, including comments and line endings.
     std::map<std::pair<std::string,std::string>, unsigned> seen;
-    std::string updated, section;
+    std::string updated, section, moduleEol;
+    size_t moduleSections = 0, moduleHeaderEnd = std::string::npos;
+    unsigned moduleMembershipKeys = 0;
     for (size_t pos = 0; pos < original.size();)
     {
         const auto nl = original.find('\n',pos);
         const auto end = nl == std::string::npos ? original.size() : nl+1;
         std::string line = original.substr(pos,end-pos);
         pos = end;
-        std::string header;
-        if (BMSectionName(line,header)) section = header;
+        const auto text = BMTrim(line);
+        if (BMGeneralSectionName(text,section))
+        {
+            if (section == "Modules")
+            {
+                ++moduleSections;
+                if (nl != std::string::npos && text.find(']') != std::string::npos)
+                {
+                    moduleHeaderEnd = updated.size() + line.size();
+                    moduleEol = line.size() > 1 && line[line.size()-2] == '\r' ? "\r\n" : "\n";
+                }
+            }
+        }
         else
         {
-            const auto text = BMTrim(line);
             const auto eq = line.find('=');
             if (!text.empty() && text.front() != '#' && text.front() != ';' && eq != std::string::npos)
             {
                 auto id = std::make_pair(section,BMTrim(line.substr(0,eq)));
+                if (id.first == "Modules" && id.second == "Modules") ++moduleMembershipKeys;
                 auto edit = edits.find(id);
                 if (edit != edits.end())
                 {
                     ++seen[id];
                     size_t begin = eq+1;
-                    while (begin < line.size() && (line[begin]==' ' || line[begin]=='\t')) ++begin;
+                    while (begin < line.size() && line[begin]!='\r' && line[begin]!='\n' &&
+                           std::isspace(static_cast<unsigned char>(line[begin]))) ++begin;
                     size_t finish = line.find('#',begin);
                     if (finish == std::string::npos) finish = line.size();
-                    while (finish > begin && (line[finish-1]==' ' || line[finish-1]=='\t' || line[finish-1]=='\r' || line[finish-1]=='\n')) --finish;
+                    while (finish > begin && std::isspace(static_cast<unsigned char>(line[finish-1]))) --finish;
                     line.replace(begin,finish-begin,edit->second);
                 }
             }
         }
         updated += line;
     }
-    for (const auto &edit : edits) if (seen[edit.first] != 1) return BMError("Setting missing or duplicated; edit refused");
+    std::string missingDescriptions;
+    for (const auto &edit : edits)
+    {
+        const auto count = seen[edit.first];
+        if (BMIsModuleDescription(edit.first.first,edit.first.second))
+        {
+            if (moduleSections != 1 || moduleHeaderEnd == std::string::npos || moduleMembershipKeys != 1)
+                return BMError("Ambiguous Modules section");
+            if (count == 0)
+            {
+                missingDescriptions += edit.first.second + " = " + edit.second + moduleEol;
+                continue;
+            }
+        }
+        if (count != 1) return BMError("Setting missing or duplicated; edit refused");
+    }
+    if (!missingDescriptions.empty()) updated.insert(moduleHeaderEnd,missingDescriptions);
     if (!additions.empty()) {
         // Never activate dormant per-module settings implicitly. Reject any
         // existing module-specific definitions, including commented-in TG keys.
@@ -1541,8 +1631,21 @@ static json BMGeneralConfigEditLocked(const json &cmd)
         auto disk = saved.GetDataCopy();
         auto running = g_Configure.GetDataCopy();
         if (disk != running) return BMError("Saved and running configuration differ; resolve pending changes before live apply");
+        const bool namesOnly = std::all_of(edits.begin(), edits.end(), [](const auto &edit) {
+            return BMIsModuleDescription(edit.first.first, edit.first.second);
+        });
+        if (namesOnly)
+            for (const auto &edit : edits)
+                running[g_Keys.modules.descriptor[edit.first.second.back() - 'A']] = edit.second;
         auto result = BMCommitConfig(path,original,updated);
         if (result.value("status",std::string()) != "ok") return result;
+        if (namesOnly)
+        {
+            // Serialized with SIGHUP by BMConfigMutex. Publish only after the
+            // validated, revision-checked write succeeds; do not run reload hooks.
+            g_Configure.SetData(std::move(running));
+            return {{"status","ok"},{"message","Module names saved and applied"},{"revision",BMRevision(updated)},{"restart_required",false},{"changes",preview}};
+        }
         if (kill(getpid(),SIGHUP) != 0) return BMError("Saved and backed up, but reload signal failed");
         return {{"status","ok"},{"message","Saved and backed up; reload requested"},{"revision",BMRevision(updated)},{"restart_required",false},{"changes",preview}};
     }
@@ -1553,18 +1656,22 @@ static json BMGeneralConfigEditLocked(const json &cmd)
     if (!valid) return BMError("Configuration validation failed; active INI unchanged");
     std::string current;
     if (!BMReadFile(path,current) || current != original) return BMError("Configuration changed during validation");
+    const auto candidateRevision = BMRevision(updated);
+    json result={{"status","ok"},{"restart_required",restart},{"revision",revision},
+        {"candidate_revision",candidateRevision},{"changes",preview},
+        {"message",action == "stage" ? "Draft saved separately; active INI unchanged" : "Candidate validated; active INI unchanged"}};
     if (action == "stage")
     {
         // Store only the allowlisted patch, never a copy of the secret-bearing INI.
-        json sanitized = json::array();
-        for (const auto &edit : edits) sanitized.push_back({{"section",edit.first.first},{"key",edit.first.second},{"value",edit.second}});
-        json draftData={{"revision",revision},{"changes",sanitized},{"restart_required",restart}};
-        if (membership != edits.end()) draftData["candidate_revision"]=BMRevision(updated);
+        json draftData={{"revision",revision},{"changes",preview},{"restart_required",restart}};
+        if (membership != edits.end()) draftData["candidate_revision"]=candidateRevision;
         const auto payload = draftData.dump(2) + "\n";
+        result["draft_revision"] = BMRevision(payload);
         if (!BMWriteFile(temp,payload)) return BMError("Cannot write draft");
+        if (!draftMatches()) { unlink(temp.c_str()); return BMError("Draft changed or unavailable. Refresh first."); }
         if (rename(temp.c_str(),draft.c_str())) { unlink(temp.c_str()); return BMError("Cannot publish draft"); }
     }
-    return {{"status","ok"},{"restart_required",restart},{"revision",revision},{"candidate_revision",BMRevision(updated)},{"changes",preview},{"message",action == "stage" ? "Draft saved separately; active INI unchanged" : "Candidate validated; active INI unchanged"}};
+    return result;
 }
 
 json BMGeneralConfigEdit(const json &cmd)
@@ -1681,7 +1788,7 @@ json BMGeneralActivation(const json &cmd)
     }
     if (action!="review" && action!="activate") return BMError("Unsupported activation action");
     std::string original,raw;
-    if (!BMReadFile(path,original) || !readPrivate(path+".general-draft.json",raw)) return BMError("No safe draft available");
+    if (!BMReadFile(path,original) || BMReadPrivateFile(path+".general-draft.json",raw) != BMPrivateRead::ok) return BMError("No safe draft available");
     const auto revision=BMRevision(original), draftRevision=BMRevision(raw);
     auto d=json::parse(raw,nullptr,false);
     if (!d.is_object() || d.value("revision",std::string())!=revision || !d.value("restart_required",false) || !d.contains("changes") || !d["changes"].is_array() || d["changes"].empty() || d["changes"].size()>12)
