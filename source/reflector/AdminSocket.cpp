@@ -327,6 +327,87 @@ void CAdminSocket::ClientThread(int clientFd, const std::string &clientAddr)
 	close(clientFd);
 }
 
+enum class UrfListener { disabled, ipv4Only, withIPv6 };
+
+static UrfListener ActiveUrfListener()
+{
+	auto &protocols = g_Reflector.GetProtocols();
+	protocols.Lock();
+	const auto *urf = protocols.FindByType(EProtocol::urf);
+	const auto listener = !urf ? UrfListener::disabled : (urf->HasSocket6() ? UrfListener::withIPv6 : UrfListener::ipv4Only);
+	protocols.Unlock();
+	return listener;
+}
+
+static std::string OpenUrfModules()
+{
+	std::string modules;
+	for (const auto module : g_Reflector.GetModules())
+		if (g_Reflector.IsModuleOpenTo(module, EProtocol::urf))
+			modules += module;
+	return modules;
+}
+
+static nlohmann::json CmdUrfPeerList()
+{
+	std::vector<CInterlinkMap::StaticUrfPeer> saved;
+	const auto error = g_GateKeeper.ListStaticUrfPeers(saved);
+	if (!error.empty())
+		return {{"status", "error"}, {"message", error}};
+
+	std::set<std::string> connected;
+	{
+		// The saved-file read released its lock. Never nest it with the live peer lock.
+		const auto release = [](CPeers *) { g_Reflector.ReleasePeers(); };
+		const std::unique_ptr<CPeers, decltype(release)> peers(g_Reflector.GetPeers(), release);
+		for (const auto &peer : *peers)
+			if (peer->GetProtocol() == EProtocol::urf)
+				connected.insert(peer->GetCallsign().GetBase());
+	}
+	nlohmann::json peers = nlohmann::json::array();
+	// Status is by callsign only; a live session need not match the saved endpoint or modules.
+	for (const auto &peer : saved)
+		peers.push_back({{"callsign", peer.callsign}, {"address", peer.address}, {"modules", peer.modules},
+			{"port", peer.port}, {"connected", connected.count(peer.callsign) != 0}});
+	return {{"status", "ok"}, {"enabled", ActiveUrfListener() != UrfListener::disabled}, {"modules", OpenUrfModules()}, {"peers", std::move(peers)}};
+}
+
+static nlohmann::json CmdUrfPeerAdd(const nlohmann::json &cmd)
+{
+	for (const char *field : {"callsign", "address", "modules"})
+		if (!cmd.contains(field) || !cmd[field].is_string())
+			return {{"status", "error"}, {"message", "callsign, address and modules must be strings"}};
+	// Use a wide unsigned value so a large or negative JSON integer cannot narrow to a valid port.
+	const uint64_t port = cmd.contains("port") && cmd["port"].is_number_integer() ? cmd["port"].get<uint64_t>() : 0;
+	if (port < CInterlinkMap::MinPort || port > CInterlinkMap::MaxPort)
+		return {{"status", "error"}, {"message", "peer port must be an integer from 1024 to 49000"}};
+
+	// Keep the running module policy and watched path stable through persistence, in
+	// the same lock order as SIGHUP. Don't wait for an in-progress config reload.
+	std::unique_lock<std::mutex> config(BMConfigMutex(), std::try_to_lock);
+	if (!config.owns_lock())
+		return {{"status", "error"}, {"message", "configuration is busy; retry shortly"}};
+	const auto listener = ActiveUrfListener();
+	if (listener == UrfListener::disabled)
+		return {{"status", "error"}, {"message", "URF is disabled"}};
+	const auto modules = cmd["modules"].get<std::string>();
+	if (modules.empty() || modules.find_first_not_of(OpenUrfModules()) != std::string::npos)
+		return {{"status", "error"}, {"message", "select unique modules open to URF"}};
+
+	const auto address = cmd["address"].get<std::string>();
+	in6_addr ipv6 {};
+	if (inet_pton(AF_INET6, address.c_str(), &ipv6) == 1)
+	{
+		if (IN6_IS_ADDR_V4MAPPED(&ipv6))
+			return {{"status", "error"}, {"message", "use the plain IPv4 address instead of an IPv4-mapped IPv6 literal"}};
+		if (listener == UrfListener::ipv4Only)
+			return {{"status", "error"}, {"message", "IPv6 requires a running URF IPv6 listener"}};
+	}
+	const auto error = g_GateKeeper.AddStaticUrfPeer({cmd["callsign"].get<std::string>(), address, modules, uint16_t(port)});
+	return error.empty() ? nlohmann::json{{"status", "ok"}, {"message", "saved"}} :
+		nlohmann::json{{"status", "error"}, {"message", error}};
+}
+
 nlohmann::json CAdminSocket::HandleCommand(const nlohmann::json &cmd, const std::string &clientAddr)
 {
 	if (!cmd.contains("cmd"))
@@ -354,7 +435,7 @@ nlohmann::json CAdminSocket::HandleCommand(const nlohmann::json &cmd, const std:
         command == "dplus_map_list" || command == "ysf_map_list" ||
         command == "svxs_user_list" || command == "svxs_peer_list" ||
         command == "mmdvm_user_list" || command == "mmdvm_tg_list" ||
-        command == "mmdvm_peer_list" ||
+        command == "mmdvm_peer_list" || command == "urf_peer_list" ||
         (command == "general_config_edit" && action == "load") ||
         (command == "general_config_backups" && (action.empty() || action == "list" || action == "preview")) ||
         (command == "general_config_activation" && (action == "status" || action == "review"));
@@ -615,6 +696,10 @@ else if (command == "tg_add")
 		return CmdMmdvmTGList();
 	else if (command == "mmdvm_peer_list")
 		return CmdMmdvmPeerList();
+	else if (command == "urf_peer_list")
+		return CmdUrfPeerList();
+	else if (command == "urf_peer_add")
+		return CmdUrfPeerAdd(cmd);
 	else if (command == "credentials_flush")
 		return CmdCredentialsFlush(cmd);
 	else if (command == "credentials_status")

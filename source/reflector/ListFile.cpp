@@ -21,17 +21,32 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#ifdef __linux__
+#include <sys/xattr.h>
+#endif
 #include <iostream>
 #include <sstream>
 
 #include "ListFile.h"
 
-bool ReadWholeFile(const std::string &path, std::string &content)
+bool ReadWholeFile(const std::string &path, std::string &content, SFileStamp *regularStamp)
 {
 	content.clear();
-	const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+	const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | (regularStamp ? O_NONBLOCK : 0));
 	if ( fd < 0 )
 		return false;
+	if ( regularStamp )
+	{
+		struct stat st;
+		const int err = ::fstat(fd, &st) ? errno : (S_ISREG(st.st_mode) ? 0 : EINVAL);
+		if ( err )
+		{
+			::close(fd);
+			errno = err;
+			return false;
+		}
+		*regularStamp = SFileStamp::Of(st);
+	}
 	char buf[4096];
 	ssize_t n;
 	while ( (n = ::read(fd, buf, sizeof(buf))) != 0 )
@@ -51,8 +66,110 @@ bool ReadWholeFile(const std::string &path, std::string &content)
 	return true;
 }
 
-// the whole content to an open file, synced to the disk; closes it, false and errno on failure
-static bool WriteFd(int fd, const std::string &content)
+namespace
+{
+struct SAccessAcl
+{
+	enum { absent, unsupported, present } state = absent;
+	std::vector<char> bytes;
+};
+
+struct SReplacementMetadata
+{
+	struct stat original {};
+	SAccessAcl acl;
+	SFileStamp written;
+};
+
+#ifdef __linux__
+constexpr char AccessAclName[] = "system.posix_acl_access";
+
+bool ReadAccessAcl(int fd, SAccessAcl &acl)
+{
+	const auto size = ::fgetxattr(fd, AccessAclName, nullptr, 0);
+	if ( size < 0 )
+	{
+		if ( errno != ENODATA && errno != ENOTSUP )
+			return false;
+		acl.state = errno == ENODATA ? SAccessAcl::absent : SAccessAcl::unsupported;
+		acl.bytes.clear();
+		return true;
+	}
+	acl.state = SAccessAcl::present;
+	acl.bytes.resize(size);
+	const auto read = ::fgetxattr(fd, AccessAclName, acl.bytes.data(), acl.bytes.size());
+	if ( read < 0 )
+		return false;
+	if ( read != size )
+	{
+		errno = EIO;
+		return false;
+	}
+	return true;
+}
+#else
+bool ReadAccessAcl(int, SAccessAcl &)
+{
+	// Do not replace a file when we cannot check its ACL.
+	errno = ENOTSUP;
+	return false;
+}
+#endif
+
+bool PreserveMetadata(int fd, SReplacementMetadata &metadata)
+{
+	struct stat temp;
+	SAccessAcl acl;
+	if ( ::fstat(fd, &temp) || ! ReadAccessAcl(fd, acl) )
+		return false;
+	const auto &original = metadata.original;
+	if ( temp.st_dev != original.st_dev ||
+		(acl.state == SAccessAcl::unsupported) != (metadata.acl.state == SAccessAcl::unsupported) )
+	{
+		errno = EIO; // ENOTSUP is safe only when both files have the same ACL support.
+		return false;
+	}
+	if ( (temp.st_uid != original.st_uid || temp.st_gid != original.st_gid) && ::fchown(fd, original.st_uid, original.st_gid) )
+		return false;
+	const auto mode = original.st_mode & 07777;
+#ifdef __linux__
+	// mkstemp can inherit a default ACL with an empty mask. Remove it before
+	// chmod can grant access through it, even if the original has no ACL.
+	if ( acl.state == SAccessAcl::present && ::fremovexattr(fd, AccessAclName) )
+		return false;
+	if ( metadata.acl.state == SAccessAcl::present )
+	{
+		// The ACL will set the group mode bits from its mask. Until then, do
+		// not use the mask as permissions for the owning group itself.
+		if ( ::fchmod(fd, mode & ~0070) || ::fsetxattr(fd, AccessAclName, metadata.acl.bytes.data(), metadata.acl.bytes.size(), 0) )
+			return false;
+	}
+	else
+#endif
+	if ( ::fchmod(fd, mode) )
+		return false;
+	if ( ::fstat(fd, &temp) || ! ReadAccessAcl(fd, acl) )
+		return false;
+	if ( temp.st_uid != original.st_uid || temp.st_gid != original.st_gid || (temp.st_mode & 07777) != mode ||
+		acl.state != metadata.acl.state || acl.bytes != metadata.acl.bytes )
+	{
+		errno = EIO; // e.g. the filesystem silently cleared a set-ID bit
+		return false;
+	}
+	metadata.written = SFileStamp::Of(temp);
+	return true;
+}
+
+bool IsSameRegularFile(const std::string &path, const SFileStamp &stamp)
+{
+	struct stat st;
+	return 0 == ::lstat(path.c_str(), &st) && S_ISREG(st.st_mode) && !(stamp != SFileStamp::Of(st));
+}
+}
+
+// The whole content to an open file, synced to the disk; closes it, false and errno on failure.
+// Strict replacements restore metadata after writing (writes may clear set-ID bits).
+static bool WriteFd(int fd, const std::string &content, SReplacementMetadata *metadata = nullptr)
 {
 	size_t done = 0;
 	bool ok = true;
@@ -70,6 +187,7 @@ static bool WriteFd(int fd, const std::string &content)
 			ok = false;
 		}
 	}
+	ok = ok && (! metadata || PreserveMetadata(fd, *metadata));
 	// a file system without fsync (some FUSE and network ones) does not fail the write
 	ok = ok && (0 == ::fsync(fd) || errno == EINVAL || errno == ENOTSUP || errno == EROFS);
 	const int err = errno;
@@ -79,7 +197,7 @@ static bool WriteFd(int fd, const std::string &content)
 	return ok;
 }
 
-std::string ReplaceFile(const std::string &path, const std::string &content, bool inPlace)
+std::string ReplaceFile(const std::string &path, const std::string &content, bool inPlace, const SFileStamp *expected)
 {
 	// a link stays a link: the file it points to is the one replaced
 	std::string target(path);
@@ -88,21 +206,46 @@ std::string ReplaceFile(const std::string &path, const std::string &content, boo
 		target = real;
 	struct stat st;
 	const bool exists = 0 == ::stat(target.c_str(), &st);
+	SReplacementMetadata metadata;
+	if ( expected )
+	{
+		inPlace = false;
+		if ( ! exists || ! S_ISREG(st.st_mode) || *expected != SFileStamp::Of(st) )
+			return "file changed: " + path;
+		const int original = ::open(target.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+		if ( original < 0 )
+			return "cannot open original file: " + path;
+		const bool ok = 0 == ::fstat(original, &metadata.original) && S_ISREG(metadata.original.st_mode) &&
+			! (*expected != SFileStamp::Of(metadata.original)) && ReadAccessAcl(original, metadata.acl);
+		if ( ::close(original) || ! ok )
+			return "cannot read original file metadata: " + path;
+	}
 
 	// a copy next to it, with the mode and owner of the file it replaces, renamed over it
 	std::string tmp(target + ".urfd-tmp-XXXXXX");
 	const int fd = ::mkstemp(&tmp[0]);
 	if ( fd >= 0 )
 	{
-		// only root may give a file away, else it stays ours
-		if ( exists && ::fchown(fd, st.st_uid, st.st_gid) != 0 && ::fchown(fd, uid_t(-1), st.st_gid) != 0 ) {}	// the group, if it may
-		if ( ::fchmod(fd, exists ? (st.st_mode & 07777) : 0644) != 0 ) {}
-		if ( ! WriteFd(fd, content) )
+		if ( ! expected )
+		{
+			// Keep the legacy best-effort metadata behavior for other callers.
+			if ( exists && ::fchown(fd, st.st_uid, st.st_gid) != 0 && ::fchown(fd, uid_t(-1), st.st_gid) != 0 ) {}
+			if ( ::fchmod(fd, exists ? (st.st_mode & 07777) : 0644) != 0 ) {}
+		}
+		if ( ! WriteFd(fd, content, expected ? &metadata : nullptr) )
 		{
 			// the copy could not be written (a full disk): the file stays as it is
 			const std::string err(strerror(errno));
 			::unlink(tmp.c_str());
 			return "cannot write " + path + ": " + err;
+		}
+		// Detect a concurrent edit/replacement (including a retargeted configured symlink)
+		// while the copy was being written. The caller serializes this daemon's writers.
+		if ( expected && (*expected != SFileStamp::Of(path) || ! IsSameRegularFile(target, *expected) ||
+			! IsSameRegularFile(tmp, metadata.written)) )
+		{
+			::unlink(tmp.c_str());
+			return "file changed: " + path;
 		}
 		if ( 0 == ::rename(tmp.c_str(), target.c_str()) )
 			return "";

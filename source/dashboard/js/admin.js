@@ -9,7 +9,8 @@
 var URF = window.URF, h = URF.h;
 var q = function (id) { return document.getElementById(id); };
 var TOKEN_KEY = 'urf-admin-token';
-var mounted = false, refreshTimer = null;
+// The router provides a fresh root on every mount; auth replies belong to that root.
+var mountRoot = null, refreshTimer = null;
 
 // urfd's answer when the login is missing or ran out
 function authLost(resp) { return resp.code === 'auth'; }
@@ -60,6 +61,7 @@ function fillSelect(id, items) {
 function showLogin() {
     cancelBMEdit();
     cfgReset();
+    resetUrfPeers();
     stopRefresh();
     display('admin-content', false);
     display('admin-login', true);
@@ -68,7 +70,7 @@ function showLogin() {
 function stopRefresh() { if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; } }
 function activeAdminContent() {
     var content = q('admin-content');
-    return mounted && content && content.style.display !== 'none' ? content : null;
+    return mountRoot && content && content.style.display !== 'none' ? content : null;
 }
 
 function showAdmin() {
@@ -79,6 +81,9 @@ function showAdmin() {
     refreshTGList();
     refreshDcsMapList();
     refreshYsfMapList();
+    urfPeerView = { active: true, enabled: false, modules: urfPeerView ? urfPeerView.modules : '', request: 0 };
+    syncUrfPeerFields();
+    refreshUrfPeerList();
     refreshSvxsUserList();
     refreshMmdvmUserList();
     refreshAccessLists();
@@ -102,6 +107,7 @@ function showAdmin() {
         refreshTGList();
         refreshDcsMapList();
         refreshYsfMapList();
+        refreshUrfPeerList();
         refreshSvxsUserList();
         refreshMmdvmUserList();
         refreshMmdvmPeerList();
@@ -115,10 +121,10 @@ function showAdmin() {
 
 // the login of this tab again, after a reload or a new connection
 function resume() {
-    var t = getToken();
+    var root = mountRoot, t = getToken();
     if (!t) { showLogin(); return; }
     URF.request('auth', { token: t }).then(function (resp) {
-        if (!mounted) return;
+        if (mountRoot !== root) return;
         if (resp.status === 'ok') showAdmin();
         else {
             if (authLost(resp)) setToken('');
@@ -132,8 +138,9 @@ function resume() {
 }
 
 function doLogin() {
-    var pw = val('admin-password');
+    var root = mountRoot, pw = val('admin-password');
     URF.request('auth', { user: val('admin-user').trim(), password: pw }).then(function (resp) {
+        if (mountRoot !== root) return;
         if (resp.status === 'ok' && resp.token) {
             setToken(resp.token);
             setVal('admin-password', '');
@@ -149,6 +156,7 @@ function doLogin() {
 function doLogout() {
     cancelBMEdit();
     stopRefresh();
+    resetUrfPeers();
     URF.request('logout').then(function () {
         setToken('');
         showLogin();
@@ -332,6 +340,179 @@ function removeYsfMap(localMod) {
         showAlert(resp);
         if (resp.status === 'ok') refreshYsfMapList();
     });
+}
+
+// URF peers are configured connections; only the list reports live status.
+var urfPeerView = null;
+var urfPeerSaving = false;
+
+function resetUrfPeers() {
+    urfPeerView = null;
+    var form = q('urf-peer-form');
+    if (!form) return;
+    form.reset();
+    q('urf-peer-modules').textContent = '';
+    q('urf-peer-fields').disabled = true;
+    q('urf-peer-note').textContent = 'Loading URF peer links…';
+    q('urf-peer-alerts').textContent = '';
+    tbody('urf-peer-table-body');
+}
+
+function syncUrfPeerFields() {
+    var view = urfPeerView;
+    q('urf-peer-fields').disabled = !view || !view.active || !view.enabled || !view.modules || urfPeerSaving;
+}
+
+function urfPeerChoices() {
+    return Array.from(q('urf-peer-modules').querySelectorAll('input:checked')).map(function (box) {
+        return box.value;
+    });
+}
+
+function renderUrfPeerModules(modules) {
+    var box = q('urf-peer-modules'), selected = urfPeerChoices();
+    // Keep explicitly selected modules even when permissions change; do not
+    // silently narrow the requested link. The operator can uncheck them.
+    var choices = Array.from(new Set(modules.split('').concat(selected))).sort();
+    box.textContent = '';
+    choices.forEach(function (m) {
+        var label = document.createElement('label'), input = document.createElement('input');
+        var allowed = modules.indexOf(m) !== -1;
+        label.style.display = 'inline-flex';
+        input.type = 'checkbox';
+        input.value = m;
+        input.checked = selected.indexOf(m) !== -1;
+        if (!allowed) input.onchange = function () { input.disabled = !input.checked; };
+        label.appendChild(input);
+        label.appendChild(document.createTextNode('Module ' + m + (allowed ? '' : ' (no longer allowed)')));
+        box.appendChild(label);
+    });
+}
+
+function renderUrfPeerList(view, resp) {
+    var available = resp && resp.status === 'ok' && typeof resp.enabled === 'boolean' &&
+        typeof resp.modules === 'string' && /^[A-Z]*$/.test(resp.modules) &&
+        Array.isArray(resp.peers) && resp.peers.every(function (p) {
+            return p && typeof p.callsign === 'string' && typeof p.address === 'string' &&
+                typeof p.modules === 'string' && Number.isInteger(p.port) && typeof p.connected === 'boolean';
+        });
+    view.enabled = !!(available && resp.enabled);
+    if (available && view.modules !== resp.modules) {
+        view.modules = resp.modules;
+        renderUrfPeerModules(view.modules);
+    }
+    syncUrfPeerFields();
+    var message = !available ? 'URF peer links are unavailable.' : !view.enabled
+        ? 'URF is disabled on this reflector. Enable URF before adding a peer link.' : !view.modules
+        ? 'No local modules permit URF. In Reflector configuration, allow URF on the intended modules and apply the changes, then refresh.'
+        : 'URF is enabled. Select one or more local modules to share with the peer.';
+    if (q('urf-peer-note').textContent !== message) q('urf-peer-note').textContent = message;
+
+    var body = tbody('urf-peer-table-body');
+    if (!available) return;
+    if (!resp.peers.length) append(body, '<tr class="empty"><td colspan="5">No URF peer links saved</td></tr>');
+    resp.peers.forEach(function (p) {
+        var row = body.insertRow();
+        [p.callsign, p.address, p.modules, p.port].forEach(function (value) {
+            row.insertCell().textContent = value;
+        });
+        var state = row.insertCell();
+        state.className = p.connected === true ? 'state-ok' : 'state-dyn';
+        state.textContent = p.connected === true ? 'Connected (callsign match)' : 'No live session';
+    });
+}
+
+async function refreshUrfPeerList(force) {
+    var view = urfPeerView;
+    if (!view || !view.active || urfPeerSaving || (view.listPending && !force)) return;
+    var request = ++view.request, resp;
+    view.listPending = true;
+    try { resp = await URF.request('urf_peer_list', {}); } catch (e) { resp = null; }
+    if (urfPeerView !== view || request !== view.request) return;
+    view.listPending = false;
+    if (resp && authLost(resp)) { setToken(''); showLogin(); return; }
+    renderUrfPeerList(view, resp);
+}
+
+function suspendUrfPeers() {
+    if (!urfPeerView) return;
+    urfPeerView.active = false;
+    ++urfPeerView.request;
+    renderUrfPeerList(urfPeerView, null);
+}
+
+function validUrfPeerAddress(address) {
+    if (address.length > (address.endsWith('.') ? 254 : 253)) return false;
+    if (address.indexOf(':') === -1) {
+        return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.?$/i.test(address);
+    }
+    // Parse an IPv6 literal without resolving or contacting the address.
+    if (!/^[a-f0-9:.]+$/i.test(address)) return false;
+    try { new URL('http://[' + address + ']/'); return true; } catch (e) { return false; }
+}
+
+async function addUrfPeer() {
+    var view = urfPeerView;
+    if (!view || q('urf-peer-fields').disabled) return;
+    var selected = urfPeerChoices(), port = q('urf-peer-port');
+    var data = {
+        callsign: val('urf-peer-callsign').trim(),
+        address: val('urf-peer-address').trim(),
+        modules: selected.join(''),
+        port: port.value === '' ? 10017 : Number(port.value)
+    };
+    function alertPeer(status, message) { showAlert({ status: status, message: message }, 'urf-peer-alerts'); }
+    if (!/^URF[A-Z0-9]{3}$/i.test(data.callsign)) {
+        alertPeer('error', 'Enter a reflector callsign: URF followed by three letters or digits.');
+        return;
+    }
+    data.callsign = data.callsign.toUpperCase();
+    if (!validUrfPeerAddress(data.address)) {
+        alertPeer('error', 'Enter the peer host name or IP address, without a URL or port.');
+        return;
+    }
+    if (!selected.length) {
+        alertPeer('error', 'Select at least one module.');
+        return;
+    }
+    if (selected.some(function (m) { return view.modules.indexOf(m) === -1; })) {
+        alertPeer('error', 'Uncheck any modules that no longer allow URF before saving.');
+        return;
+    }
+    if (port.validity.badInput || !Number.isInteger(data.port) || data.port < Number(port.min) || data.port > Number(port.max)) {
+        alertPeer('error', 'Enter a whole UDP port from ' + port.min + ' to ' + port.max + ' or leave it blank for 10017.');
+        return;
+    }
+    if (!window.confirm('Save a URF peer link for ' + data.callsign + '\nHost: ' + data.address +
+        '\nUDP port: ' + data.port + '\nModules: ' + data.modules +
+        '\nThe running URF protocol can then attempt to connect. Confirm these settings with the other operator.')) return;
+
+    urfPeerSaving = true;
+    ++view.request;       // a read sent before this write no longer reflects the result
+    view.listPending = false;
+    syncUrfPeerFields();
+    alertPeer('ok', 'Saving URF peer link…');
+
+    var resp;
+    try { resp = await URF.request('urf_peer_add', data); } catch (e) { resp = null; }
+    urfPeerSaving = false;
+    if (urfPeerView === view) {
+        if (view.active && resp && authLost(resp)) { setToken(''); showLogin(); return; }
+        if (resp && resp.status === 'ok') {
+            q('urf-peer-form').reset();
+            renderUrfPeerModules(view.modules);
+            alertPeer('ok', 'Saved peer link for ' + data.callsign + '. Check below for a live session for this callsign.');
+        } else {
+            var message = resp && resp.message;
+            alertPeer('error', (message ? message + ' ' : 'Save not confirmed. ') + 'Check the saved list before trying again.');
+        }
+    }
+    // A write is never retried. Only refresh the list if Admin is still open.
+    if (urfPeerView && urfPeerView.active) {
+        urfPeerView.enabled = false;
+        syncUrfPeerFields();
+        refreshUrfPeerList();
+    }
 }
 
 function refreshSvxsUserList() {
@@ -1677,7 +1858,7 @@ function markIndex() {
     if (!cur && links.length) cur = links[0];
     links.forEach(function (a) { if (a === cur) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current'); });
 }
-window.addEventListener('scroll', function () { if (mounted) markIndex(); }, { passive: true });
+window.addEventListener('scroll', function () { if (mountRoot) markIndex(); }, { passive: true });
 
 // the index lists only the sections the running protocols use
 function syncIndex() {
@@ -1714,7 +1895,7 @@ function cfgReset() {
     ++cfgRequest;
     cfgRevision = ''; cfgFields = [];
     cfgDraftExists = false; cfgDraftRevision = null; cfgDraftMayBeStale = false;
-    if (!mounted) { cfgBusy = false; return; }
+    if (!mountRoot) { cfgBusy = false; return; }
     q('general-config-groups').textContent = '';
     q('general-config-note').textContent = '';
     q('general-backups').textContent = '';
@@ -1736,7 +1917,7 @@ function cfgSetBusy(busy) {
         'The draft was kept, but may be stale because saved settings changed. Review it before replacing or discarding it.' :
         'A separate draft is saved. Loading it fills in the form without applying it.';
 }
-function cfgCurrent(serial) { return mounted && serial === cfgRequest; }
+function cfgCurrent(serial) { return mountRoot !== null && serial === cfgRequest; }
 function cfgReadDraft(resp) {
     cfgDraftExists = resp.draft_exists === true;
     // An empty token proves absence; a missing or inconsistent token does not.
@@ -1793,7 +1974,7 @@ function cfgProtocolControl(field, cell, available) {
 }
 
 async function refreshGeneralConfig() {
-    if (!mounted || cfgBusy) return;
+    if (!mountRoot || cfgBusy) return;
     if (cfgEditedFields().length && !confirm('Discard unsaved changes and refresh?')) return;
     var serial = ++cfgRequest, host = q('general-config-groups');
     cfgFields = []; cfgRevision = ''; cfgDraftRevision = null;
@@ -1873,7 +2054,7 @@ function renderGeneralConfig(host, groups) {
         });
 }
 async function editGeneralConfig(action) {
-    if (!mounted || cfgBusy || !cfgRevision) return;
+    if (!mountRoot || cfgBusy || !cfgRevision) return;
     var serial = cfgRequest, note = q('general-config-note');
     var fields = cfgEditedFields();
     var live = fields.some(function(f) {return f.policy === 'live';});
@@ -1992,7 +2173,7 @@ async function cfgVerifyRunning(serial, changes, note) {
 
 
 async function listGeneralBackups() {
-    if (!mounted || cfgBusy || !cfgRevision) return;
+    if (!mountRoot || cfgBusy || !cfgRevision) return;
     var serial = cfgRequest, host = q('general-backups');
     cfgSetBusy(true);
     host.textContent = 'Loading backup history…';
@@ -2019,7 +2200,7 @@ async function listGeneralBackups() {
 }
 
 async function previewGeneralBackup(id) {
-    if (!mounted || cfgBusy || !cfgRevision) return;
+    if (!mountRoot || cfgBusy || !cfgRevision) return;
     var serial = cfgRequest, note = q('general-config-note');
     cfgSetBusy(true);
     note.textContent = 'Loading backup preview…';
@@ -2036,7 +2217,7 @@ async function previewGeneralBackup(id) {
 }
 
 async function reviewGeneralActivation() {
-    if (!mounted || cfgBusy || !cfgRevision || !cfgDraftExists) return;
+    if (!mountRoot || cfgBusy || !cfgRevision || !cfgDraftExists) return;
     var serial = cfgRequest;
     cfgSetBusy(true);
     var note=q('general-activation-note');
@@ -2053,7 +2234,7 @@ async function reviewGeneralActivation() {
     finally{if (cfgCurrent(serial)) cfgSetBusy(false);}
 }
 async function generalActivationStatus() {
-    if (!mounted || cfgBusy || !cfgRevision) return;
+    if (!mountRoot || cfgBusy || !cfgRevision) return;
     var serial = cfgRequest;
     var note=q('general-activation-note');
     try {
@@ -2087,6 +2268,7 @@ var MARKUP = '' +
 '            <a href="#sec-tg">Talkgroups</a>' +
 '            <a href="#dcs-mapping-section">D-Star links</a>' +
 '            <a href="#ysf-mapping-section">YSF links</a>' +
+'            <a href="#sec-urf-peers">URF Peer Links</a>' +
 '            <a href="#svxs-user-section">SVX users</a>' +
 '            <a href="#svxs-peers-section">SVX nodes</a>' +
 '            <span id="plugin-nav" style="display:contents"></span>' +
@@ -2138,6 +2320,28 @@ var MARKUP = '' +
 '                </form>' +
 '                <div class="scroll"><table class="t"><thead><tr><th>Reflector</th><th>Local module</th><th>DG-ID</th><th>Status</th><th></th></tr></thead>' +
 '                    <tbody id="ysf-map-table-body"><tr class="empty"><td colspan="5">Loading</td></tr></tbody></table></div>' +
+'            </section>' +
+'            <section class="admin-sec" id="sec-urf-peers">' +
+'                <header><h2>URF Peer Links</h2><button class="btn small quiet" onclick="URFAdmin.refreshUrfPeerList(true)">Refresh</button></header>' +
+'                <p class="hint" id="urf-peer-note" role="status">Loading URF peer links…</p>' +
+'                <p class="hint">Ask the other reflector operator to add a reciprocal entry for your reflector with the same modules. Both reflectors must have URF enabled and permit URF on those modules.</p>' +
+'                <div id="urf-peer-alerts"></div>' +
+'                <form id="urf-peer-form" data-submit="addUrfPeer">' +
+'                    <fieldset id="urf-peer-fields" class="form-row" disabled>' +
+'                        <legend>Add URF peer link</legend>' +
+'                        <label>Peer callsign <input class="field w-s" id="urf-peer-callsign" placeholder="URF123" autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>' +
+'                        <label>Peer host <input class="field w-l" id="urf-peer-address" placeholder="urf.example.net" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>' +
+'                        <label>UDP port <input type="number" class="field w-s" id="urf-peer-port" value="10017" min="1024" max="49000" step="1"></label>' +
+'                        <fieldset style="border:0;margin:0;padding:0;min-width:0"><legend>Modules to share</legend>' +
+'                            <div id="urf-peer-modules" style="display:flex;flex-wrap:wrap;gap:.25rem .55rem"></div>' +
+'                        </fieldset>' +
+'                        <button type="submit" class="btn primary">Save peer link</button>' +
+'                    </fieldset>' +
+'                </form>' +
+'                <p class="hint" id="urf-peer-session-note">Live sessions are matched by callsign only. An existing session may still use earlier settings instead of the saved host, UDP port or modules shown here.</p>' +
+'                <div class="scroll"><table class="t" aria-describedby="urf-peer-session-note">' +
+'                    <thead><tr><th scope="col">Callsign</th><th scope="col">Host</th><th scope="col">Modules</th><th scope="col">UDP port</th><th scope="col">Live session for callsign</th></tr></thead>' +
+'                    <tbody id="urf-peer-table-body"></tbody></table></div>' +
 '            </section>' +
 '            <section class="admin-sec" id="svxs-user-section" style="display:none;">' +
 '                <header><h2>SVX users</h2><button class="btn small quiet" onclick="URFAdmin.refreshSvxsUserList()">Refresh</button></header>' +
@@ -2296,17 +2500,17 @@ window.URFAdmin = {
     removeYsfMap: removeYsfMap, removeSvxsUser: removeSvxsUser, removeMmdvmUser: removeMmdvmUser,
     doToggleBlock: doToggleBlock, doBlockReset: doBlockReset, doClearUsers: doClearUsers, doLogout: doLogout,
     doCredentialsFlush: doCredentialsFlush, refreshTGList: refreshTGList, refreshDcsMapList: refreshDcsMapList,
-    refreshYsfMapList: refreshYsfMapList, refreshSvxsUserList: refreshSvxsUserList, refreshSvxsPeerList: refreshSvxsPeerList,
+    refreshYsfMapList: refreshYsfMapList, refreshUrfPeerList: refreshUrfPeerList, refreshSvxsUserList: refreshSvxsUserList, refreshSvxsPeerList: refreshSvxsPeerList,
     refreshMmdvmUserList: refreshMmdvmUserList, refreshMmdvmPeerList: refreshMmdvmPeerList, refreshCredentials: refreshCredentials,
     refreshTCStats: refreshTCStats, refreshLog: refreshLog, setLogFilter: setLogFilter, refreshAccessLists: refreshAccessLists, removeAccess: removeAccess
 };
-var forms = { addTG: addTG, addDcsMap: addDcsMap, addYsfMap: addYsfMap, addSvxsUser: addSvxsUser, addMmdvmUser: addMmdvmUser,
+var forms = { addTG: addTG, addDcsMap: addDcsMap, addYsfMap: addYsfMap, addUrfPeer: addUrfPeer, addSvxsUser: addSvxsUser, addMmdvmUser: addMmdvmUser,
     addWhitelist: function () { addAccess('white'); }, addBlacklist: function () { addAccess('black'); } };
 
 URF.pages.admin = {
     refresh: false,
     mount: function (el) {
-        mounted = true;
+        mountRoot = el;
         el.innerHTML = MARKUP;
         cfgReset();
         // remote module letters A to Z
@@ -2358,12 +2562,18 @@ URF.pages.admin = {
         if (URF.state.connected) resume();
         else showLogin();
     },
-    unmount: function () { mounted = false; cancelBMEdit(); cfgReset(); stopRefresh(); },
+    unmount: function () {
+        mountRoot = null;
+        urfPeerView = null;
+        cancelBMEdit();
+        cfgReset();
+        stopRefresh();
+    },
     update: function () {}
 };
 
 // a new connection has no login yet: the token logs it in again
-URF.onOpen.push(function () { if (mounted) resume(); });
-URF.onClose.push(function () { cancelBMEdit(); stopRefresh(); });
+URF.onOpen.push(function () { if (mountRoot) resume(); });
+URF.onClose.push(function () { cancelBMEdit(); stopRefresh(); suspendUrfPeers(); });
 
 })();

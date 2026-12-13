@@ -8,6 +8,7 @@ import sys
 import time
 from playwright.sync_api import sync_playwright, expect
 from mmdvm_admin_browser import check_mmdvm_module_picker
+from urf_peer_browser import check_urf_peer_editor
 from mmdvm_client_editor_smoke import run as check_mmdvm_editor_persistence
 from general_config_browser import check_general_config
 from module_names_browser import check_module_names
@@ -53,6 +54,7 @@ def main():
         with sync_playwright() as p:
             browser=p.chromium.launch(headless=True,args=['--no-sandbox'])
             check_mmdvm_module_picker(browser)
+            check_urf_peer_editor(browser)
             check_general_config(browser)
             check_module_names(browser)
             context=browser.new_context()
