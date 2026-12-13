@@ -8,6 +8,7 @@ import sys
 import time
 from playwright.sync_api import sync_playwright, expect
 from mmdvm_admin_browser import check_mmdvm_module_picker
+from mmdvm_client_editor_smoke import run as check_mmdvm_editor_persistence
 
 ROOT=Path(__file__).resolve().parents[1]
 INI=Path('/usr/local/etc/urfd-ng/urfd.ini')
@@ -43,6 +44,7 @@ def main():
     require(b'Callsign = URF999\n' in original and b'IPv4Binding = 127.0.0.1\n' in original and
             b'Modules = ABC\n' in original,'Unexpected fixture')
     require(not any(os.path.lexists(p) for p in (MARKER,DRAFT,QUEUE,JOURNAL)),'Unexpected transaction state')
+    check_mmdvm_editor_persistence(Path('/usr/local/bin/urfd-ng'))
     cfg=configparser.ConfigParser(interpolation=None)
     cfg.read_string(original.decode())
     try:

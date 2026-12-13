@@ -58,13 +58,17 @@ function fillSelect(id, items) {
 }
 
 function showLogin() {
-    setVal('bm-edit-password', '');
+    cancelBMEdit();
     stopRefresh();
     display('admin-content', false);
     display('admin-login', true);
 }
 
 function stopRefresh() { if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; } }
+function activeAdminContent() {
+    var content = q('admin-content');
+    return mounted && content && content.style.display !== 'none' ? content : null;
+}
 
 function showAdmin() {
     logLines = []; logSeq = 0; logStart = 0; logFilter = '';
@@ -141,6 +145,7 @@ function doLogin() {
 }
 
 function doLogout() {
+    cancelBMEdit();
     stopRefresh();
     URF.request('logout').then(function () {
         setToken('');
@@ -592,9 +597,97 @@ var bmEditRevision = '';
 var bmCreating = false;
 var bmPending = false;
 var bmSaving = false;
+var bmEditedClient = null;
+var bmSavedSettings = null;
+var bmMissingSavedSettings = [];
+var bmRequiredSettings = ['MasterAddress', 'MasterPort', 'Callsign'];
+var bmSettingKeys = [
+    'MasterAddress', 'MasterPort', 'Network', 'LocalPort', 'Callsign', 'Latitude', 'Longitude',
+    'Location', 'Description', 'URL', 'RxFreq', 'TxFreq', 'Software', 'Firmware',
+    'FallbackDmrId', 'BlockProtocols'
+];
+var bmSecretKeys = [['Password', 'password_set'], ['BrandMeisterApiKey', 'api_key_set']];
+
+function bmSettingsMarkup() {
+    return '<div id="bm-existing-settings" style="display:none"><h4>Connection settings</h4>' +
+        '<p class="hint">Only changed settings are saved. Clear an optional value to remove its override. Blank fields may inherit a value or use a default.</p>' +
+        '<p class="hint" id="bm-required-note" role="status"></p>' +
+        '<p class="hint" id="bm-network-note" role="status"></p>' +
+        '<div class="form-row">' + bmSettingKeys.map(function(key) {
+            return '<label>' + key + '<input class="field" id="bm-setting-' + key +
+                '" placeholder="Not configured"></label>';
+        }).join('') + '</div>' +
+        '<p class="hint" id="bm-secret-note">Saved secrets are never shown. Leave these fields blank to keep configured values when the destination is unchanged.</p>' +
+        '<p class="hint" id="bm-endpoint-note">Changing the destination (master address or port) requires a new password if one is already set. ' +
+        'Primary client edits cannot redirect a named client with a saved password that inherits the destination. ' +
+        'Set that client’s own MasterAddress, MasterPort and Password first.</p>' +
+        '<div class="form-row">' + bmSecretKeys.map(function(field) {
+            return '<label>' + field[0] + '<input type="password" autocomplete="new-password" class="field"' +
+                ' id="bm-setting-' + field[0] + '" aria-describedby="bm-secret-note' +
+                (field[0] === 'Password' ? ' bm-endpoint-note' : '') + '"></label>';
+        }).join('') + '</div></div>';
+}
+
+function clearBMSecrets() {
+    setVal('bm-edit-password', '');
+    bmSecretKeys.forEach(function(field) { setVal('bm-setting-' + field[0], ''); });
+}
+
+function loadBMSettings(client) {
+    bmEditedClient = client;
+    bmSavedSettings = (client && client.settings) || null;
+    bmMissingSavedSettings = bmClientMissingSettings(client);
+    bmSettingKeys.forEach(function(key) {
+        setVal('bm-setting-' + key, bmSettingValue(key));
+    });
+    q('bm-setting-Network').placeholder = 'Not configured';
+    bmSecretKeys.forEach(function(field) {
+        q('bm-setting-' + field[0]).placeholder = client && client[field[1]] === true
+            ? 'Configured; leave blank to keep' : 'Not configured';
+    });
+    display('bm-existing-settings', !!bmSavedSettings);
+    renderBMMissingSettings();
+}
+
+function bmSettingValue(key) {
+    if (key === 'Network' && bmEditedClient && bmEditedClient.network_override === false) return '';
+    return bmSavedSettings && typeof bmSavedSettings[key] === 'string' ? bmSavedSettings[key] : '';
+}
+
+function bmClientMissingSettings(client) {
+    return client && Array.isArray(client.missing_settings) ? client.missing_settings : [];
+}
+
+function missingBMSettings() {
+    var missing = bmMissingSavedSettings.filter(function(key) {
+        var value = val('bm-setting-' + key);
+        return !value.trim() || value === bmSettingValue(key);
+    });
+    // An unchanged blank override may inherit a valid value. A newly cleared
+    // required setting is different and cannot be used to enable the client.
+    bmRequiredSettings.forEach(function(key) {
+        if (missing.indexOf(key) === -1 && bmSettingValue(key) && !val('bm-setting-' + key).trim())
+            missing.push(key);
+    });
+    return missing;
+}
+
+function bmMissingMessage(missing) {
+    return 'Missing or invalid required settings: ' + missing.join(', ') + '.';
+}
+
+function renderBMMissingSettings() {
+    var missing = missingBMSettings();
+    q('bm-required-note').textContent = missing.length
+        ? bmMissingMessage(missing) + ' Complete these before enabling the client.' : '';
+}
 
 function refreshBMManager() {
+    var content = activeAdminContent();
+    var body = q('bm-manager-body');
+    if (!content || !body) return;
     adminPost('status', {}, function(resp) {
+        if (activeAdminContent() !== content || q('bm-manager-body') !== body) return;
         if (!resp || resp.status !== 'ok') {
             showAlert(resp);
             return;
@@ -606,12 +699,13 @@ function refreshBMManager() {
             bmRuntime[c.name] = c;
         });
 
-        renderBMManager();
+        renderBMManager(content, body);
     });
 }
 
-function renderBMManager() {
+function renderBMManager(content, body) {
     adminPost('bm_list', {}, function(resp) {
+        if (activeAdminContent() !== content || q('bm-manager-body') !== body) return;
         if (!resp || resp.status !== 'ok') {
             showAlert(resp);
             return;
@@ -624,20 +718,18 @@ function renderBMManager() {
 
         bmRevision = resp.revision || '';
         bmPending = !!resp.pending;
-        q('bm-save-notice').textContent = bmPending
-            ? (resp.restart_required
-                ? 'Pending changes: Full restart required.'
-                : 'Pending changes: Configuration reload required.')
-            : 'Bridge configuration synchronized.';
-
-        q('bm-save-notice').style.color =
-            bmPending ? '#e0a030' : '#3fb950';
+        var notice = q('bm-save-notice');
+        if (notice) {
+            notice.textContent = bmPending
+                ? (resp.restart_required
+                    ? 'Pending changes: Full restart required.'
+                    : 'Pending changes: Configuration reload required.')
+                : 'Bridge configuration synchronized.';
+            notice.style.color = bmPending ? '#e0a030' : '#3fb950';
+        }
         bmModules = Array.prototype.slice.call(
             resp.modules || ''
         );
-
-        var body = q('bm-manager-body');
-        if (!body) return;
 
         body.innerHTML = '';
 
@@ -656,9 +748,9 @@ function renderBMManager() {
                 ? 'BrandMeister'
                 : (c.network || 'Unknown')
     ) + '<br><small>' +
-    esc(c.master || '') + '</small></td>' +
+    esc(c.master || 'Not configured') + '</small></td>' +
 
-                '<td>' + esc(String(c.dmrid)) + '</td>' +
+                '<td>' + esc(String(c.dmrid || 'Not configured')) + '</td>' +
                 '<td>' + esc(tgs || 'None') + '</td>' +
                 '<td>' +
     (bmRuntime[c.name]
@@ -825,6 +917,11 @@ function toggleBMEnabled(index) {
     if (!c || !bmRuntime[c.name]) return;
 
     var disabled = !!bmRuntime[c.name].disabled;
+    var missing = bmClientMissingSettings(c);
+    if (disabled && missing.length) {
+        alert(bmMissingMessage(missing) + ' Edit the client before enabling it.');
+        return;
+    }
     var action = disabled ? 'Enable' : 'Disable';
 
     if (!confirm(action + ' ' + c.name +
@@ -872,16 +969,64 @@ function resumeBMClient(index) {
 }
 
 
-function filterBMModules() {
-    var network = val('bm-edit-network');
+function normalizeBMNetwork(value) {
+    return String(value || '').trim().toLowerCase();
+}
+
+function standardBMNetwork(network) {
+    return network === 'brandmeister.network' || network === 'amcomm.network' ? network : '';
+}
+
+function bmNetworkFromMaster(master) {
+    return master.endsWith('.brandmeister.network') ? 'brandmeister.network' : master;
+}
+
+function savedBMNetwork(client) {
+    var settings = client.settings || {};
+    return normalizeBMNetwork(settings.Network || client.network) ||
+        bmNetworkFromMaster(normalizeBMNetwork(settings.MasterAddress || client.master));
+}
+
+function inheritsBMNetwork(address) {
+    return bmEditedClient.name.indexOf('MMDVMClient.') === 0 &&
+        (!address || (bmEditedClient.master_override === false && address === bmSettingValue('MasterAddress')));
+}
+
+function editedBMNetwork() {
+    if (!bmSavedSettings) return bmEditedClient ? savedBMNetwork(bmEditedClient) : val('bm-edit-network');
+    var configured = normalizeBMNetwork(val('bm-setting-Network'));
+    if (configured) return configured;
+    var address = val('bm-setting-MasterAddress');
+    // A named client's Network only inherits while MasterAddress inherits.
+    if (address === bmSettingValue('MasterAddress') && !bmSettingValue('Network')) return savedBMNetwork(bmEditedClient);
+    if (inheritsBMNetwork(address)) {
+        var primary = bmClients.find(function(c) { return c.name === 'MMDVMClient'; });
+        return primary ? savedBMNetwork(primary) : '';
+    }
+    // A changed master no longer inherits the old network. Only known standard
+    // networks drive new module choices; private identities preserve mappings.
+    return bmNetworkFromMaster(normalizeBMNetwork(address));
+}
+
+function filterBMModules(initialUnmappedEdit) {
+    var networkKey = editedBMNetwork();
+    var network = standardBMNetwork(networkKey);
     var name = val('bm-edit-name');
     var current = val('bm-edit-module');
+    var savedMapping = bmEditedClient && (bmEditedClient.talkgroups || [])[0];
+    var savedModule = savedMapping ? String(savedMapping.mapping).split(',')[0] : '';
+    var sameNetwork = bmEditedClient && networkKey === savedBMNetwork(bmEditedClient);
+    if (bmCreating && network !== 'amcomm.network') setVal('bm-edit-password', '');
 
-    var available = bmCompatible.filter(function(m) {
+    var keepDisabled = !!bmSavedSettings && !q('bm-edit-enabled').checked;
+    var available = keepDisabled ? bmModules : bmCompatible.filter(function(m) {
         return !bmClients.some(function(c) {
-            if (c.name === name || !c.enabled ||
-                c.network === network)
-                return false;
+            if (c.name === name || !c.enabled) return false;
+            var otherNetwork = standardBMNetwork(normalizeBMNetwork((c.settings && c.settings.Network) || c.network));
+            if (network && otherNetwork === network) return false;
+            // Don't discard the saved mapping just because the filter can't
+            // identify one of the networks. The backend still validates it.
+            if (sameNetwork && m === savedModule && (!network || !otherNetwork)) return false;
 
             return (c.talkgroups || []).some(function(t) {
                 return String(t.mapping).split(',')[0] === m;
@@ -890,21 +1035,33 @@ function filterBMModules() {
     });
 
     var hasModule = available.length > 0;
-    fillSelect('bm-edit-module', hasModule ? available.map(function(m) {
+    var keepSelection = available.indexOf(current) >= 0;
+    var needsChoice = !bmCreating && !initialUnmappedEdit && hasModule && !keepSelection;
+    var options = available.map(function(m) {
         return [m, 'Module ' + m];
-    }) : [['', 'No eligible modules']]);
+    });
+    if (!hasModule) options.push(['', 'No eligible modules']);
+    else if (needsChoice) options.unshift(['', 'Select an eligible module']);
+    fillSelect('bm-edit-module', options);
     q('bm-edit-module').disabled = !hasModule;
-    q('bm-edit-save').disabled = !hasModule;
+    q('bm-edit-save').disabled = !hasModule || needsChoice;
     q('bm-module-note').textContent = hasModule ? '' : bmCompatible.length
-        ? 'All eligible modules are mapped to the other DMR network. Review the mappings or permit MMDVMClient on a different module.'
+        ? (network ? 'All eligible modules are mapped to the other DMR network.' : 'All eligible modules already have DMR network mappings.') + ' Review the mappings or permit MMDVMClient on a different module.'
         : 'No modules permit outbound MMDVMClient. Under Reflector configuration → Modules, enable MMDVMClient on the intended module, save and apply live, then refresh bridges and reopen this editor. Incoming MMDVM is separate.';
 
-    if (available.indexOf(current) >= 0)
-        setVal('bm-edit-module', current);
-
+    if (bmSavedSettings && bmEditedClient.network_override === false) {
+        var address = val('bm-setting-MasterAddress');
+        q('bm-setting-Network').placeholder = inheritsBMNetwork(address)
+            ? 'Inherited' + (networkKey ? ': ' + networkKey : '')
+            : (address ? 'Inferred from master address' : 'Not configured');
+    }
+    q('bm-network-note').textContent = network
+        ? 'Module filter network: ' + (network === 'amcomm.network' ? 'AmComm.' : 'BrandMeister.')
+        : 'No standard network identified. Modules mapped to other clients are excluded from new assignments.';
     var link = q('bm-tg-directory');
 
     if (link) {
+        display('bm-tg-directory', !!network);
         link.href = network === 'amcomm.network'
             ? 'https://amcomm.network/talkgroups'
             : 'https://brandmeister.network/?page=talkgroups';
@@ -916,6 +1073,7 @@ function filterBMModules() {
 }
 
 function editBMClient(index) {
+    if (bmSaving) return;
     if (bmPending) {
         alert('Apply the saved configuration before editing again.');
         return;
@@ -930,8 +1088,10 @@ function editBMClient(index) {
     }
 
     bmCreating = false;
-    setVal('bm-edit-password', '');
+    clearBMSecrets();
     display('bm-password-row', false);
+    loadBMSettings(c);
+    display('bm-edit-network-row', !bmSavedSettings);
 
     setVal('bm-edit-network',
         c.network || 'brandmeister.network');
@@ -939,28 +1099,30 @@ function editBMClient(index) {
     q('bm-edit-network').disabled = true;
 
     var t = (c.talkgroups || [])[0] || {};
-    var mapping = String(t.mapping || 'D,TS2').split(',');
+    var mapping = String(t.mapping || 'D,TS2');
+    var separator = mapping.indexOf(',');
+    var timeslot = separator < 0 ? '' : mapping.slice(separator + 1);
 
     fillSelect('bm-edit-module', bmModules.map(function(m) {
         return [m, m];
     }));
 
     setVal('bm-edit-name', c.name);
-    setVal('bm-edit-id', String(c.dmrid));
+    setVal('bm-edit-id', String(c.dmrid || ''));
     setVal('bm-edit-tg', String(t.tg || ''));
-    setVal('bm-edit-module', mapping[0]);
-    setVal('bm-edit-ts', mapping[1] === 'TS1' ? '1' : '2');
+    setVal('bm-edit-module', mapping.charAt(0));
+    setVal('bm-edit-ts', timeslot === 'TS1' || timeslot === 'ts1' ? '1' : '2');
 
     q('bm-edit-name').readOnly = true;
     q('bm-edit-enabled').checked = !!c.enabled;
 
-    
-bmEditRevision = bmRevision;
-    filterBMModules();
+    bmEditRevision = bmRevision;
+    filterBMModules(!t.mapping);
     display('bm-edit-panel', true);
 }
 
 function addBMClient() {
+    if (bmSaving) return;
     if (bmPending) {
         alert('Apply the saved configuration before adding another client.');
         return;
@@ -977,8 +1139,10 @@ function addBMClient() {
     }
 
     bmCreating = true;
-    setVal('bm-edit-password', '');
+    clearBMSecrets();
     display('bm-password-row', true);
+    loadBMSettings(null);
+    display('bm-edit-network-row', true);
 
     q('bm-edit-network').disabled = false;
 
@@ -1031,7 +1195,7 @@ bmEditRevision = bmRevision;
 }
 
 function cancelBMEdit() {
-    setVal('bm-edit-password', '');
+    clearBMSecrets();
     display('bm-edit-panel', false);
 }
 
@@ -1046,7 +1210,9 @@ function saveBMClient() {
         ts: parseInt(val('bm-edit-ts'), 10),
         enabled: q('bm-edit-enabled').checked,
         create: bmCreating,
-        network: val('bm-edit-network'),
+        // The legacy top-level field only accepts the two standard networks.
+        // The actual override for an existing client goes in settings.Network.
+        network: standardBMNetwork(editedBMNetwork()) || 'brandmeister.network',
         revision: bmEditRevision
     };
 
@@ -1058,6 +1224,13 @@ function saveBMClient() {
         alert('Client name, DMR ID and talkgroup are required.');
         return;
     }
+    if (!data.create && bmSavedSettings && data.enabled) {
+        var missing = missingBMSettings();
+        if (missing.length) {
+            alert(bmMissingMessage(missing));
+            return;
+        }
+    }
 
     if (data.create && data.network === 'amcomm.network') {
         var secret = val('bm-edit-password');
@@ -1067,12 +1240,26 @@ function saveBMClient() {
         }
         data.bridge_password = secret;
     }
+    if (!data.create && bmSavedSettings) {
+        var settings = {};
+        bmSettingKeys.forEach(function(key) {
+            var value = val('bm-setting-' + key);
+            if (key === 'Network') value = value.trim();
+            if (value !== bmSettingValue(key)) settings[key] = value;
+        });
+        bmSecretKeys.forEach(function(field) {
+            var value = val('bm-setting-' + field[0]);
+            if (value.trim()) settings[field[0]] = value;
+        });
+        if (Object.keys(settings).length) data.settings = settings;
+    }
 
     if (!confirm('Save configuration for ' + data.name +
         '? Compatible changes will be applied automatically.')) return;
 
     bmSaving = true;
-    setVal('bm-edit-password', '');
+    clearBMSecrets();
+    renderBMMissingSettings();
 
     adminPost('bm_save', data, function(resp) {
         bmSaving = false;
@@ -1081,7 +1268,8 @@ function saveBMClient() {
         if (resp && resp.status === 'ok') {
             bmPending = true;
             display('bm-edit-panel', false);
-            q('bm-save-notice').textContent =
+            var notice = q('bm-save-notice');
+            if (notice) notice.textContent =
                 'Configuration saved. Applying compatible changes; ' +
                 'restart only when required by the configuration.';
             
@@ -1247,8 +1435,10 @@ function renderLog() {
 }
 
 function refreshStatus() {
+    var content = activeAdminContent();
+    if (!content) return;
     adminPost('status', {}, function (resp) {
-        if (resp.status !== 'ok') return;
+        if (activeAdminContent() !== content || resp.status !== 'ok') return;
         q('status-reflector').textContent = resp.reflector || '?';
         var v = URF.state.info && URF.state.info.version;
         q('status-version').textContent = v || resp.version || '?';
@@ -1873,7 +2063,10 @@ var MARKUP = '' +
 '                <div class="scroll"><table class="t"><thead><tr><th>Module</th><th>Connection</th><th>Stream</th><th>Codec</th><th>Packets</th><th>Mismatches</th><th>Round trip min / avg / max</th></tr></thead>' +
 '                    <tbody id="tc-table-body"><tr class="empty"><td colspan="7">Loading</td></tr></tbody></table></div>' +
 '            </section>' +
-"<section class=\"admin-sec\" id=\"sec-bm\">\n<header><h2>DMR Network Manager</h2></header>\n<p class=\"hint\">Configured MMDVMClient connections</p>\n\n<div class=\"form-row\">\n<button class=\"btn primary\"\nonclick=\"URFAdmin.refreshBMManager()\">\nRefresh bridges\n</button> \n<button class=\"btn primary\"\nonclick=\"URFAdmin.addBMClient()\">Add client</button>\n</div>\n\n<div class=\"scroll\">\n<table class=\"t\">\n<thead>\n<tr>\n<th>Connector</th><th>Network / Master</th>\n<th>DMR ID</th>\n<th>Talkgroups / Modules</th>\n<th>Status</th><th>Actions</th>\n</tr>\n</thead>\n<tbody id=\"bm-manager-body\">\n<tr><td colspan=\"6\">Click Refresh bridges</td></tr>\n</tbody>\n</table>\n</div>\n\n<p class=\"hint\" id=\"bm-save-notice\"></p>\n\n<div id=\"bm-edit-panel\" style=\"display:none\">\n<h3>Client configuration</h3>\n\n<div class=\"form-row\">\n\n<label>DMR Network\n<select class=\"field\" id=\"bm-edit-network\" onchange=\"URFAdmin.filterBMModules()\">\n<option value=\"brandmeister.network\">BrandMeister</option>\n<option value=\"amcomm.network\">AmComm</option>\n</select>\n</label>\n<label>Client name\n<input class=\"field\" id=\"bm-edit-name\">\n</label>\n\n<label>DMR hotspot ID\n<input class=\"field\" id=\"bm-edit-id\">\n</label>\n</div>\n\n<div class=\"form-row\">\n<label id=\"bm-password-row\" style=\"display:none\">AmComm password (new AmComm clients only)\n<input type=\"password\" autocomplete=\"new-password\" class=\"field\" id=\"bm-edit-password\" maxlength=\"128\">\n</label>\n<label>Talkgroup\n<input class=\"field\" id=\"bm-edit-tg\">\n<a id=\"bm-tg-directory\" target=\"_blank\"\nrel=\"noopener noreferrer\">Browse talkgroups</a>\n</label>\n\n<label>Module\n<select class=\"field\" id=\"bm-edit-module\" aria-describedby=\"bm-module-note\"></select>\n</label>\n\n<label>Timeslot\n<select class=\"field\" id=\"bm-edit-ts\">\n<option value=\"1\">TS1</option>\n<option value=\"2\">TS2</option>\n</select>\n</label>\n\n<label>\n<input type=\"checkbox\" id=\"bm-edit-enabled\">\nEnabled\n</label>\n</div>\n<p class=\"hint\" id=\"bm-module-note\" role=\"status\"></p>\n\n<p class=\"hint\">\nOne static talkgroup per client.\nCredentials remain on the server.\nModule must permit MMDVMClient traffic.\nCross-codec audio requires transcoding.\n</p>\n\n<div class=\"form-row\">\n<button class=\"btn primary\" id=\"bm-edit-save\"\nonclick=\"URFAdmin.saveBMClient()\">Save &amp; Apply</button>\n\n<button class=\"btn\"\nonclick=\"URFAdmin.cancelBMEdit()\">Cancel</button>\n</div>\n</div>\n</section>" +
+"<section class=\"admin-sec\" id=\"sec-bm\">\n<header><h2>DMR Network Manager</h2></header>\n<p class=\"hint\">Configured MMDVMClient connections</p>\n<p class=\"hint\">Use only approved networks and configurations. BrandMeister prohibits hotspot/MMDVM reflector bridging. Use an approved bridge such as OpenBridge.</p>\n\n<div class=\"form-row\">\n<button class=\"btn primary\"\nonclick=\"URFAdmin.refreshBMManager()\">\nRefresh bridges\n</button> \n<button class=\"btn primary\"\nonclick=\"URFAdmin.addBMClient()\">Add client</button>\n</div>\n\n<div class=\"scroll\">\n<table class=\"t\">\n<thead>\n<tr>\n<th>Connector</th><th>Network / Master</th>\n<th>DMR ID</th>\n<th>Talkgroups / Modules</th>\n<th>Status</th><th>Actions</th>\n</tr>\n</thead>\n<tbody id=\"bm-manager-body\">\n<tr><td colspan=\"6\">Click Refresh bridges</td></tr>\n</tbody>\n</table>\n</div>\n\n<p class=\"hint\" id=\"bm-save-notice\"></p>\n\n<div id=\"bm-edit-panel\" style=\"display:none\">\n<h3>Client configuration</h3>\n\n<div class=\"form-row\">\n\n<label id=\"bm-edit-network-row\">DMR Network\n<select class=\"field\" id=\"bm-edit-network\" onchange=\"URFAdmin.filterBMModules()\">\n<option value=\"brandmeister.network\">BrandMeister</option>\n<option value=\"amcomm.network\">AmComm</option>\n</select>\n</label>\n<label>Client name\n<input class=\"field\" id=\"bm-edit-name\">\n</label>\n\n<label>DMR hotspot ID\n<input class=\"field\" id=\"bm-edit-id\">\n</label>\n</div>\n\n<div class=\"form-row\">\n<label id=\"bm-password-row\" style=\"display:none\">AmComm password (new AmComm clients only)\n<input type=\"password\" autocomplete=\"new-password\" class=\"field\" id=\"bm-edit-password\" maxlength=\"128\">\n</label>\n<label>Talkgroup\n<input class=\"field\" id=\"bm-edit-tg\">\n<a id=\"bm-tg-directory\" target=\"_blank\"\nrel=\"noopener noreferrer\">Browse talkgroups</a>\n</label>\n\n<label>Module\n<select class=\"field\" id=\"bm-edit-module\" aria-describedby=\"bm-module-note\"></select>\n</label>\n\n<label>Timeslot\n<select class=\"field\" id=\"bm-edit-ts\">\n<option value=\"1\">TS1</option>\n<option value=\"2\">TS2</option>\n</select>\n</label>\n\n<label>\n<input type=\"checkbox\" id=\"bm-edit-enabled\">\nEnabled\n</label>\n</div>\n<p class=\"hint\" id=\"bm-module-note\" role=\"status\"></p>\n\n" +
+bmSettingsMarkup() +
+"<p class=\"hint\">A DMR ID, talkgroup and module are required even when disabled.</p>" +
+"<p class=\"hint\">\nOne static talkgroup per client.\nCredentials remain on the server.\nThe module must permit MMDVMClient traffic when enabled.\nCross-codec audio requires transcoding.\n</p>\n\n<div class=\"form-row\">\n<button class=\"btn primary\" id=\"bm-edit-save\"\nonclick=\"URFAdmin.saveBMClient()\">Save &amp; Apply</button>\n\n<button class=\"btn\"\nonclick=\"URFAdmin.cancelBMEdit()\">Cancel</button>\n</div>\n</div>\n</section>" +
 '            <section class="admin-sec" id="sec-ctl">' +
 '                <header><h2>Protocol controls</h2></header>' +
 '                <div class="form-row" style="background:none;border:0;padding:0">' +
@@ -1988,21 +2181,27 @@ URF.pages.admin = {
                 });
             }
         });
-        el.addEventListener('input', function (e) { if (e.target.id === 'log-search') renderLog(); });
+        el.addEventListener('input', function (e) {
+            if (e.target.id === 'log-search') renderLog();
+            if (e.target.id.indexOf('bm-setting-') === 0) renderBMMissingSettings();
+            if (e.target.id === 'bm-setting-Network' || e.target.id === 'bm-setting-MasterAddress') filterBMModules();
+        });
         el.addEventListener('change', function (e) {
             if (e.target.id === 'add-protocol') syncTimeslot();
             if (e.target.id === 'dcs-proto') setVal('dcs-port', portDefaults[e.target.value] || 30051);
+            if (e.target.id === 'bm-edit-enabled' && bmSavedSettings) filterBMModules();
+            if (e.target.id === 'bm-edit-module' && !bmCreating) q('bm-edit-save').disabled = !e.target.value;
         });
         pluginUi = {}; pluginUiKey = '';
         if (URF.state.connected) resume();
         else showLogin();
     },
-    unmount: function () { mounted = false; stopRefresh(); },
+    unmount: function () { mounted = false; cancelBMEdit(); stopRefresh(); },
     update: function () {}
 };
 
 // a new connection has no login yet: the token logs it in again
 URF.onOpen.push(function () { if (mounted) resume(); });
-URF.onClose.push(function () { stopRefresh(); });
+URF.onClose.push(function () { cancelBMEdit(); stopRefresh(); });
 
 })();
