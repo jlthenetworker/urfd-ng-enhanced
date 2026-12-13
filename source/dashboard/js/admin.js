@@ -889,11 +889,15 @@ function filterBMModules() {
         });
     });
 
-    fillSelect('bm-edit-module',
-        available.map(function(m) {
-            return [m, 'Module ' + m];
-        })
-    );
+    var hasModule = available.length > 0;
+    fillSelect('bm-edit-module', hasModule ? available.map(function(m) {
+        return [m, 'Module ' + m];
+    }) : [['', 'No eligible modules']]);
+    q('bm-edit-module').disabled = !hasModule;
+    q('bm-edit-save').disabled = !hasModule;
+    q('bm-module-note').textContent = hasModule ? '' : bmCompatible.length
+        ? 'All eligible modules are mapped to the other DMR network. Review the mappings or permit MMDVMClient on a different module.'
+        : 'No modules permit outbound MMDVMClient. Under Reflector configuration → Modules, enable MMDVMClient on the intended module, save and apply live, then refresh bridges and reopen this editor. Incoming MMDVM is separate.';
 
     if (available.indexOf(current) >= 0)
         setVal('bm-edit-module', current);
@@ -1046,7 +1050,11 @@ function saveBMClient() {
         revision: bmEditRevision
     };
 
-    if (!data.name || !data.dmrid || !data.tg || !data.module) {
+    if (!data.module) {
+        alert('Select an eligible module before saving.');
+        return;
+    }
+    if (!data.name || !data.dmrid || !data.tg) {
         alert('Client name, DMR ID and talkgroup are required.');
         return;
     }
@@ -1542,8 +1550,10 @@ function cfgProtocolControl(field, cell, available) {
         label.appendChild(box);label.appendChild(document.createTextNode(n));choices.appendChild(label);boxes.push(box);
     }
     available.forEach(add);
+    // Always offer outbound permission, but leave it unchanged on bulk select.
+    if (available.indexOf('MMDVMClient') === -1) add('MMDVMClient');
     function action(text,fn){var b=document.createElement('button');b.type='button';b.className='btn small quiet';b.textContent=text;b.onclick=function(){if(!cfgBusy)fn();};controls.appendChild(b);}
-    action('Select all listed',function(){boxes.forEach(function(b){b.checked=true;});update();});
+    action('Select all except MMDVMClient',function(){boxes.forEach(function(b){if(b.value!=='MMDVMClient')b.checked=true;});update();});
     action('Clear all',function(){boxes.forEach(function(b){b.checked=false;});update();});
     action('Reset selection',function(){input.value=field.original;sync();});
     cell.appendChild(controls);cell.appendChild(choices);cell.appendChild(info);
@@ -1863,7 +1873,7 @@ var MARKUP = '' +
 '                <div class="scroll"><table class="t"><thead><tr><th>Module</th><th>Connection</th><th>Stream</th><th>Codec</th><th>Packets</th><th>Mismatches</th><th>Round trip min / avg / max</th></tr></thead>' +
 '                    <tbody id="tc-table-body"><tr class="empty"><td colspan="7">Loading</td></tr></tbody></table></div>' +
 '            </section>' +
-"<section class=\"admin-sec\" id=\"sec-bm\">\n<header><h2>DMR Network Manager</h2></header>\n<p class=\"hint\">Configured MMDVMClient connections</p>\n\n<div class=\"form-row\">\n<button class=\"btn primary\"\nonclick=\"URFAdmin.refreshBMManager()\">\nRefresh bridges\n</button> \n<button class=\"btn primary\"\nonclick=\"URFAdmin.addBMClient()\">Add client</button>\n</div>\n\n<div class=\"scroll\">\n<table class=\"t\">\n<thead>\n<tr>\n<th>Connector</th><th>Network / Master</th>\n<th>DMR ID</th>\n<th>Talkgroups / Modules</th>\n<th>Status</th><th>Actions</th>\n</tr>\n</thead>\n<tbody id=\"bm-manager-body\">\n<tr><td colspan=\"6\">Click Refresh bridges</td></tr>\n</tbody>\n</table>\n</div>\n\n<p class=\"hint\" id=\"bm-save-notice\"></p>\n\n<div id=\"bm-edit-panel\" style=\"display:none\">\n<h3>Client configuration</h3>\n\n<div class=\"form-row\">\n\n<label>DMR Network\n<select class=\"field\" id=\"bm-edit-network\" onchange=\"URFAdmin.filterBMModules()\">\n<option value=\"brandmeister.network\">BrandMeister</option>\n<option value=\"amcomm.network\">AmComm</option>\n</select>\n</label>\n<label>Client name\n<input class=\"field\" id=\"bm-edit-name\">\n</label>\n\n<label>DMR hotspot ID\n<input class=\"field\" id=\"bm-edit-id\">\n</label>\n</div>\n\n<div class=\"form-row\">\n<label id=\"bm-password-row\" style=\"display:none\">AmComm password (new AmComm clients only)\n<input type=\"password\" autocomplete=\"new-password\" class=\"field\" id=\"bm-edit-password\" maxlength=\"128\">\n</label>\n<label>Talkgroup\n<input class=\"field\" id=\"bm-edit-tg\">\n<a id=\"bm-tg-directory\" target=\"_blank\"\nrel=\"noopener noreferrer\">Browse talkgroups</a>\n</label>\n\n<label>Module\n<select class=\"field\" id=\"bm-edit-module\"></select>\n</label>\n\n<label>Timeslot\n<select class=\"field\" id=\"bm-edit-ts\">\n<option value=\"1\">TS1</option>\n<option value=\"2\">TS2</option>\n</select>\n</label>\n\n<label>\n<input type=\"checkbox\" id=\"bm-edit-enabled\">\nEnabled\n</label>\n</div>\n\n<p class=\"hint\">\nOne static talkgroup per client.\nCredentials remain on the server.\nModule must permit MMDVMClient traffic.\nCross-codec audio requires transcoding.\n</p>\n\n<div class=\"form-row\">\n<button class=\"btn primary\"\nonclick=\"URFAdmin.saveBMClient()\">Save &amp; Apply</button>\n\n<button class=\"btn\"\nonclick=\"URFAdmin.cancelBMEdit()\">Cancel</button>\n</div>\n</div>\n</section>" +
+"<section class=\"admin-sec\" id=\"sec-bm\">\n<header><h2>DMR Network Manager</h2></header>\n<p class=\"hint\">Configured MMDVMClient connections</p>\n\n<div class=\"form-row\">\n<button class=\"btn primary\"\nonclick=\"URFAdmin.refreshBMManager()\">\nRefresh bridges\n</button> \n<button class=\"btn primary\"\nonclick=\"URFAdmin.addBMClient()\">Add client</button>\n</div>\n\n<div class=\"scroll\">\n<table class=\"t\">\n<thead>\n<tr>\n<th>Connector</th><th>Network / Master</th>\n<th>DMR ID</th>\n<th>Talkgroups / Modules</th>\n<th>Status</th><th>Actions</th>\n</tr>\n</thead>\n<tbody id=\"bm-manager-body\">\n<tr><td colspan=\"6\">Click Refresh bridges</td></tr>\n</tbody>\n</table>\n</div>\n\n<p class=\"hint\" id=\"bm-save-notice\"></p>\n\n<div id=\"bm-edit-panel\" style=\"display:none\">\n<h3>Client configuration</h3>\n\n<div class=\"form-row\">\n\n<label>DMR Network\n<select class=\"field\" id=\"bm-edit-network\" onchange=\"URFAdmin.filterBMModules()\">\n<option value=\"brandmeister.network\">BrandMeister</option>\n<option value=\"amcomm.network\">AmComm</option>\n</select>\n</label>\n<label>Client name\n<input class=\"field\" id=\"bm-edit-name\">\n</label>\n\n<label>DMR hotspot ID\n<input class=\"field\" id=\"bm-edit-id\">\n</label>\n</div>\n\n<div class=\"form-row\">\n<label id=\"bm-password-row\" style=\"display:none\">AmComm password (new AmComm clients only)\n<input type=\"password\" autocomplete=\"new-password\" class=\"field\" id=\"bm-edit-password\" maxlength=\"128\">\n</label>\n<label>Talkgroup\n<input class=\"field\" id=\"bm-edit-tg\">\n<a id=\"bm-tg-directory\" target=\"_blank\"\nrel=\"noopener noreferrer\">Browse talkgroups</a>\n</label>\n\n<label>Module\n<select class=\"field\" id=\"bm-edit-module\" aria-describedby=\"bm-module-note\"></select>\n</label>\n\n<label>Timeslot\n<select class=\"field\" id=\"bm-edit-ts\">\n<option value=\"1\">TS1</option>\n<option value=\"2\">TS2</option>\n</select>\n</label>\n\n<label>\n<input type=\"checkbox\" id=\"bm-edit-enabled\">\nEnabled\n</label>\n</div>\n<p class=\"hint\" id=\"bm-module-note\" role=\"status\"></p>\n\n<p class=\"hint\">\nOne static talkgroup per client.\nCredentials remain on the server.\nModule must permit MMDVMClient traffic.\nCross-codec audio requires transcoding.\n</p>\n\n<div class=\"form-row\">\n<button class=\"btn primary\" id=\"bm-edit-save\"\nonclick=\"URFAdmin.saveBMClient()\">Save &amp; Apply</button>\n\n<button class=\"btn\"\nonclick=\"URFAdmin.cancelBMEdit()\">Cancel</button>\n</div>\n</div>\n</section>" +
 '            <section class="admin-sec" id="sec-ctl">' +
 '                <header><h2>Protocol controls</h2></header>' +
 '                <div class="form-row" style="background:none;border:0;padding:0">' +
