@@ -748,10 +748,19 @@ inicheck: urfd
             'urfd.mk': b'',
             'check.c': b'''#include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 int main(int argc, char **argv) {
     char expected[64];
+    struct stat executable;
+    struct statvfs sandbox;
     if (getuid() != 65534 || argc != 3 || strcmp(argv[1], "-q")) return 1;
+    /* Keep a real pathname for AppArmor's exec transition, without allowing
+       the checker to write or replace its own executable. */
+    if (stat("/inicheck", &executable) || executable.st_nlink != 1 ||
+        statvfs("/inicheck", &sandbox) || !(sandbox.f_flag & ST_RDONLY)) return 3;
+    if (statvfs(argv[2], &sandbox) || !(sandbox.f_flag & ST_RDONLY)) return 4;
     FILE *f = fopen(argv[2], "r");
     if (!f || !fgets(expected, sizeof(expected), f)) return 2;
     return strcmp(expected, "synthetic config\\n") != 0;

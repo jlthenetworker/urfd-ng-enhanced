@@ -72,7 +72,11 @@ def _run(stage, inputs, *, timeout) -> tuple[bytes, ...] | None:
         for name, mode, stream in inputs:
             stream.seek(0)
             inherited.append(stream.fileno())
-            argv.extend(('--perms', mode, '--ro-bind-data', str(stream.fileno()), '/' + name))
+            # An executable needs a linked path for pathname-based exec
+            # policy. Bubblewrap unlinks the backing inode of --ro-bind-data;
+            # --file instead creates it on the private root remounted below.
+            copy = '--file' if stage == 'check' and name == 'inicheck' else '--ro-bind-data'
+            argv.extend(('--perms', mode, copy, str(stream.fileno()), '/' + name))
         argv.extend(('--remount-ro', '/', '--chdir', '/work', '--', '/usr/bin/python3', '-I', '-B', '-S',
                      '/entry.py', stage, _namespace('net'), _namespace('pid')))
         drop = {} if os.getresuid() == (uid,) * 3 and os.getresgid() == (gid,) * 3 else {

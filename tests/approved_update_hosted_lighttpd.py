@@ -25,7 +25,7 @@ OPT_IN = 'URF_APPROVED_UPDATE_HOSTED_LIGHTTPD'
 PORT = 18443
 ORIGIN = f'https://127.0.0.1:{PORT}'
 WEB = Path('/var/www/html/urf')
-CONFIG = Path('/etc/lighttpd/urf-approved-update-fixture')
+CONFIG = Path('/etc/urf-approved-update-lighttpd-fixture')
 LIGHTTPD = 'lighttpd.service'
 REFLECTOR = 'urfd-ng.service'
 SUPERVISOR = 'urf-config-supervisor.service'
@@ -64,7 +64,9 @@ def fresh(*, masked):
     absent_units = (REFLECTOR, SUPERVISOR, 'urf-review-web.service', 'urfd.service', 'tcd.service',
                     'tcd-ng.service', 'mrefd.service', 'urf-approved-update.service', 'urf-approved-update.timer')
     if not masked:
-        paths += [MASK, Path('/usr/sbin/lighttpd'), Path('/etc/lighttpd')]
+        # The runner can have a residual package configuration directory even
+        # with no daemon installed. The fixture never writes into that tree.
+        paths += [MASK, Path('/usr/sbin/lighttpd')]
         absent_units += (LIGHTTPD,)
     conflicts = [str(path) for path in paths if os.path.lexists(path)]
     h.require(not conflicts, 'Existing install or fixture paths; refusing overwrite: ' + ', '.join(conflicts))
@@ -302,7 +304,7 @@ def exercise(api, tx, legacy, scratch, reflector, checker, fixture):
     files = {tx.DASHBOARD_PREFIX + name: h.ROOT / 'source/dashboard' / name for name in sources}
     anchor, first, admin = h.build_fixture(git, files, reflector, checker)
     pin = api.public_key(git.public)
-    native = api.Native(legacy)
+    native = h.fixture_native(api, legacy)
     with h.https_fixture(api, scratch, git, anchor, opt_in=OPT_IN) as (source, observe):
         worker = api.Worker(api.State(), source, api.Native(tx), lighttpd=native)
 

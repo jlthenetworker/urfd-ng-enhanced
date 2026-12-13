@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -70,6 +71,16 @@ class SandboxPrerequisiteTests(unittest.TestCase):
 
 
 class FreshLighttpdFixtureTests(unittest.TestCase):
+    def test_package_configuration_parent_is_not_a_fixture_collision(self):
+        existing = {Path('/etc/lighttpd')}
+        result = subprocess.CompletedProcess([], 0, stdout=b'not-found\n')
+        with patch.object(lighttpd.os.path, 'lexists', side_effect=existing.__contains__), \
+                patch.object(lighttpd, 'systemctl', return_value=result) as systemctl, \
+                patch.object(lighttpd.socket, 'socket'):
+            lighttpd.fresh(masked=False)
+        self.assertIn(lighttpd.LIGHTTPD, [call.args[-1] for call in systemctl.call_args_list])
+        self.assertNotIn(Path('/etc/lighttpd'), lighttpd.CONFIG.parents)
+
     def test_unrelated_dormant_binaries_are_not_fixture_collisions(self):
         existing = {Path('/usr/local/bin/tcd'), Path('/usr/local/bin/urfd')}
         result = subprocess.CompletedProcess([], 0, stdout=b'not-found\n')
@@ -92,3 +103,28 @@ class FreshLighttpdFixtureTests(unittest.TestCase):
                 patch.object(lighttpd, 'systemctl', side_effect=lambda *argv: commands.append(argv)):
             lighttpd.prepare_packages()
         self.assertEqual(commands, [('fresh', False), ('mask', lighttpd.LIGHTTPD), ('fresh', True)])
+
+
+class HostedPreflightDiagnosticsTests(unittest.TestCase):
+    def test_prints_only_fixed_category_without_leaking_unexpected_details(self):
+        class LateNativeBlock(RuntimeError):
+            pass
+
+        class Native:
+            def __init__(self, error):
+                self.error = error
+
+            def apply(self):
+                raise self.error
+
+        api = SimpleNamespace(LateNativeBlock=LateNativeBlock, Native=Native)
+        for reason, category in (
+            ('Candidate check sandbox refused or failed', 'configuration checker'),
+            ('Unexpected loaded systemd unit lifecycle', 'loaded systemd unit contract'),
+            ('unexpected diagnostic with synthetic private data', 'other native preflight check'),
+        ):
+            with self.subTest(category=category), patch('builtins.print') as output:
+                adapter = hosted.fixture_native(api, LateNativeBlock(reason))
+                with self.assertRaisesRegex(LateNativeBlock, reason):
+                    adapter.apply()
+                output.assert_called_once_with(f'Hosted synthetic fixture refused before writes: {category}', flush=True)

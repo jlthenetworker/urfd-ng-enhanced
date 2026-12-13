@@ -254,12 +254,39 @@ def queue(worker, cfg, target, installed):
             'Native queue receipt differs')
 
 
+def fixture_native(api, transaction):
+    # Report only fixed categories from the hosted synthetic transaction, not
+    # arbitrary adapter exception text, subprocess output or operator data.
+    causes = {
+        'Candidate build sandbox refused or failed': 'sandbox build',
+        'Candidate build sandbox unavailable or timed out': 'sandbox build',
+        'Candidate check sandbox refused or failed': 'configuration checker',
+        'Candidate check sandbox unavailable or timed out': 'configuration checker',
+        'Unexpected loaded systemd lifecycle hooks': 'loaded systemd unit contract',
+        'Unexpected loaded systemd unit lifecycle': 'loaded systemd unit contract',
+        'Unexpected loaded systemd start command': 'loaded systemd unit contract',
+        'Managed systemd unit has changes or reload state cannot be confirmed': 'loaded systemd unit contract',
+        'Startup health check failed': 'baseline health',
+    }
+
+    class FixtureNative(api.Native):
+        def apply(self, *args, **kwargs):
+            try:
+                return super().apply(*args, **kwargs)
+            except api.LateNativeBlock as exc:
+                cause = causes.get(str(exc), 'other native preflight check')
+                print(f'Hosted synthetic fixture refused before writes: {cause}', flush=True)
+                raise
+
+    return FixtureNative(transaction)
+
+
 def apply_and_rollback(api, tx, scratch, cfg):
     m, w = tx.m, tx.w
     files = tx.installed_files()
     require(m.verify(files) == files, 'Fresh installer manifest did not verify')
     m.baseline()
-    native = api.Native(tx)
+    native = fixture_native(api, tx)
     git = FixtureGit(scratch)
     bin_before, check_before = w.BIN.read_bytes(), w.CHECK.read_bytes()
     fixed = {'supervisor': w.SUP, 'engine': w.STATE / 'activation-engine.py',
