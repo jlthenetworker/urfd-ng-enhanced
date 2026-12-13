@@ -85,6 +85,7 @@ public:
 	// get
 	const CCallsign &GetCallsign(void) const        { return m_Callsign; }
 	nlohmann::json GetModuleMappings(char module);	// the bridges of a module, for the WebSocket
+	nlohmann::json GetModuleDescriptions() const;	// running display names, keyed by module letter
 	std::time_t GetStartedAt(void) const             { return m_StartedAt; }
 	CUsers  *GetUsers(void)                         { m_Users.Lock(); return &m_Users; }
 	void    ReleaseUsers(void)                      { m_Users.Unlock(); }

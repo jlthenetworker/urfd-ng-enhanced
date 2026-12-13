@@ -59,6 +59,7 @@ function fillSelect(id, items) {
 
 function showLogin() {
     cancelBMEdit();
+    cfgReset();
     stopRefresh();
     display('admin-content', false);
     display('admin-login', true);
@@ -85,6 +86,7 @@ function showAdmin() {
     refreshCredentials();
     refreshLog();
     refreshBMManager();
+    if (!cfgRevision && !cfgBusy) refreshGeneralConfig();
 
     // Auto-refresh every 10s
     stopRefresh();
@@ -1707,6 +1709,46 @@ function syncTimeslot() { display('ts-group', String(val('add-protocol')).indexO
 
 
 var cfgRequest = 0, cfgRevision = '', cfgBusy = false, cfgFields = [];
+var cfgDraftExists = false, cfgDraftRevision = null, cfgDraftMayBeStale = false;
+function cfgReset() {
+    ++cfgRequest;
+    cfgRevision = ''; cfgFields = [];
+    cfgDraftExists = false; cfgDraftRevision = null; cfgDraftMayBeStale = false;
+    if (!mounted) { cfgBusy = false; return; }
+    q('general-config-groups').textContent = '';
+    q('general-config-note').textContent = '';
+    q('general-backups').textContent = '';
+    q('general-activation-note').textContent = '';
+    q('general-config-advanced').open = false;
+    cfgSetBusy(false);
+}
+function cfgSetBusy(busy) {
+    cfgBusy = busy;
+    q('general-config-groups').inert = busy;
+    q('general-backups').inert = busy;
+    q('sec-general-config').querySelectorAll('[data-config-action]').forEach(function(button) {
+        var action = button.dataset.configAction;
+        button.disabled = busy || (action !== 'refresh' && !cfgRevision) ||
+            ((action === 'discard' || action === 'activate') && !cfgDraftExists);
+    });
+    q('general-config-load').hidden = !cfgDraftExists;
+    q('general-config-draft').textContent = !cfgDraftExists ? '' : cfgDraftMayBeStale ?
+        'The draft was kept, but may be stale because saved settings changed. Review it before replacing or discarding it.' :
+        'A separate draft is saved. Loading it fills in the form without applying it.';
+}
+function cfgCurrent(serial) { return mounted && serial === cfgRequest; }
+function cfgReadDraft(resp) {
+    cfgDraftExists = resp.draft_exists === true;
+    // An empty token proves absence; a missing or inconsistent token does not.
+    cfgDraftRevision = typeof resp.draft_revision === 'string' && Boolean(resp.draft_revision) === resp.draft_exists ?
+        resp.draft_revision : null;
+}
+function cfgAuthLost(resp) {
+    if (!authLost(resp)) return false;
+    setToken(''); showLogin(); return true;
+}
+function cfgEditedFields() { return cfgFields.filter(function(f) { return f.input.value !== f.original; }); }
+function cfgIsName(change) { return change.section === 'Modules' && /^Description[A-Z]$/.test(change.key); }
 function cfgProtocolNames(value) {
     return String(value).split(',').map(function(n){return n.trim();}).filter(Boolean);
 }
@@ -1723,7 +1765,7 @@ function cfgProtocolControl(field, cell, available) {
         var selected=cfgProtocolNames(input.value);
         selected.forEach(function(n){if(!boxes.some(function(b){return b.value===n;})) add(n);});
         boxes.forEach(function(b){b.checked=selected.indexOf(b.value)!==-1;});
-        info.textContent=selected.length ? selected.length+' selected · Live reload' : 'No protocols selected — choose at least one before saving.';
+        info.textContent=selected.length ? selected.length+' selected' : 'No protocols selected — choose at least one before saving.';
     }
     function update() {
         if(cfgBusy){sync();return;}
@@ -1750,20 +1792,31 @@ function cfgProtocolControl(field, cell, available) {
     field.syncProtocols=sync;sync();
 }
 
-function refreshGeneralConfig() {
-    if (cfgBusy) return;
-    if (cfgFields.some(function(f) {return f.input.value !== f.original;}) && !confirm('Discard unsaved changes and refresh?')) return;
+async function refreshGeneralConfig() {
+    if (!mounted || cfgBusy) return;
+    if (cfgEditedFields().length && !confirm('Discard unsaved changes and refresh?')) return;
     var serial = ++cfgRequest, host = q('general-config-groups');
-    if (!host) return;
-    cfgFields = []; cfgRevision = '';
+    cfgFields = []; cfgRevision = ''; cfgDraftRevision = null;
+    cfgSetBusy(true);
     host.textContent = 'Loading saved configuration…';
-    adminPost('general_config_list', {}, function(resp) {
-        if (serial !== cfgRequest || q('general-config-groups') !== host) return;
-        host.textContent = '';
-        if (!resp || resp.status !== 'ok' || !Array.isArray(resp.groups)) { host.textContent = 'Unable to load saved configuration.'; return; }
+    try {
+        var resp = await URF.request('general_config_list', {});
+        if (!cfgCurrent(serial) || cfgAuthLost(resp)) return;
+        if (resp.status !== 'ok' || !Array.isArray(resp.groups)) { host.textContent = 'Unable to load saved configuration.'; return; }
         cfgRevision = resp.revision;
-        q('general-config-note').textContent = resp.draft_exists ? 'A separate draft exists. It is not applied by reloads. Load it, discard it or replace it by staging new changes.' : 'No separate draft saved.';
-        resp.groups.forEach(function(group) {
+        cfgReadDraft(resp);
+        q('general-config-note').textContent = '';
+        renderGeneralConfig(host, resp.groups);
+    } catch (e) {
+        if (cfgCurrent(serial)) host.textContent = 'Unable to load saved configuration.';
+    } finally {
+        if (cfgCurrent(serial)) cfgSetBusy(false);
+    }
+}
+
+function renderGeneralConfig(host, groups) {
+    host.textContent = '';
+        groups.forEach(function(group) {
             var details = document.createElement('details');
             details.style.marginBottom = '0.8rem';
             var heading = document.createElement('summary'); heading.textContent = group.section;
@@ -1783,7 +1836,13 @@ function refreshGeneralConfig() {
             }
             group.settings.forEach(function(setting) {
                 var tr=document.createElement('tr'), key=document.createElement('th'), value=document.createElement('td');
-                key.scope='row';key.style.width='32%';key.style.overflowWrap='anywhere';key.textContent=setting.key;
+                var fieldName = cfgIsName({section:group.section,key:setting.key}) ? 'Module name' :
+                    group.section==='Modules' && /^Protocols[A-Z]$/.test(setting.key) ? 'Allowed protocols' : setting.key;
+                key.scope='row';key.style.width='32%';key.style.overflowWrap='anywhere';key.textContent=fieldName;
+                var badge=document.createElement('small');badge.className='tag';
+                badge.textContent=setting.policy==='live'?(fieldName==='Allowed protocols'?'Reloads live':'Applies live'):
+                    setting.policy==='restart'?'Needs restart':'Read only';
+                key.appendChild(document.createElement('br'));key.appendChild(badge);
                 value.style.whiteSpace='normal';value.style.overflowWrap='anywhere';
                 if(setting.policy==='live' || setting.policy==='restart') {
                     var input=document.createElement('input');input.type='text';input.value=setting.value;input.style.width='95%';input.maxLength=200;
@@ -1801,8 +1860,7 @@ function refreshGeneralConfig() {
                         field.syncMembership=function(){boxes.forEach(function(b){b.checked=input.value.indexOf(b.value)!==-1;});};field.syncMembership();value.appendChild(letters);
                         var help=document.createElement('small');help.textContent='Add or remove modules A–Z. New modules default to M17 only. Stage additions and removals separately. Dependencies must be cleared before removal. Membership activation requires a restart.';value.appendChild(help);
                     } else if(group.section==='Modules' && /^Protocols[A-Z]$/.test(setting.key))cfgProtocolControl(field,value,names);
-                    else {var hint=document.createElement('small');hint.style.display='block';hint.textContent=setting.policy==='live'?'Live reload':'Draft / restart required';value.appendChild(hint);}
-                } else {value.textContent=setting.value;var readonly=document.createElement('small');readonly.style.display='block';readonly.textContent='Read only';value.appendChild(readonly);}
+                } else {value.textContent=setting.value;}
                 tr.appendChild(key);tr.appendChild(value);
                 var match=group.section==='Modules' && /^(?:Description|Protocols)([A-Z])$/.exec(setting.key);
                 (match?moduleTable(match[1]):table).appendChild(tr);
@@ -1813,117 +1871,199 @@ function refreshGeneralConfig() {
             }
             host.appendChild(details);
         });
-        generalActivationStatus();
-    });
 }
-function editGeneralConfig(action) {
-    if (cfgBusy || !cfgRevision) return;
-    var fields = cfgFields.filter(function(f) {return f.input.value !== f.original;});
-    var changes = fields.map(function(f) {return {section:f.section,key:f.key,value:f.input.value};});
-    if (action !== 'discard' && action !== 'load' && !changes.length) { alert('No changes entered.'); return; }
-    if (action === 'apply' && fields.some(function(f) {return f.policy !== 'live';})) { alert('Restart-required settings must be staged separately.'); return; }
-    if (action === 'apply' && !confirm('Save and request a live configuration reload? Module permission changes may interrupt traffic on affected modules.')) return;
-    if (action === 'stage' && !confirm('Save this separate draft, replacing any previous draft? It will not change the active INI.')) return;
-    if (action === 'load' && changes.length && !confirm('Replace unsaved inputs with the saved draft?')) return;
+async function editGeneralConfig(action) {
+    if (!mounted || cfgBusy || !cfgRevision) return;
+    var serial = cfgRequest, note = q('general-config-note');
+    var fields = cfgEditedFields();
+    var live = fields.some(function(f) {return f.policy === 'live';});
+    var restart = fields.some(function(f) {return f.policy === 'restart';});
+    if (action !== 'discard' && action !== 'load' && !fields.length) { note.textContent = 'No changes to save.'; return; }
+    if ((action === 'save' || action === 'apply') && live && restart) {
+        note.textContent = 'Nothing saved. Save live changes and restart-required changes separately. Undo one kind of edit in the form and save again.';
+        return;
+    }
+    if (action === 'apply' && restart) { note.textContent = 'Restart-required changes must be staged separately.'; return; }
+    if (action === 'save') action = restart ? 'stage' : 'apply';
+    if (action === 'apply' && fields.some(function(f) { return !cfgIsName(f); })) {
+        var warning = fields.some(function(f) {return f.section === 'Modules' && /^Protocols[A-Z]$/.test(f.key);}) ?
+            ' Module permission changes may interrupt traffic on affected modules.' : '';
+        if (!confirm('Save and request a live configuration reload?' + warning)) return;
+    }
+    if ((action === 'load' || action === 'discard') && !cfgDraftExists) return;
+    var draftWrite = action === 'stage' || action === 'discard';
+    if (draftWrite && cfgDraftRevision === null) {
+        note.textContent = 'The draft revision is unavailable. Refresh saved settings before changing the draft.';
+        return;
+    }
+    if (action === 'stage' && cfgDraftExists && !confirm('Replace the existing saved draft? No restart will happen and running settings will not change.')) return;
     if (action === 'discard' && !confirm('Delete the separate saved draft?')) return;
-    cfgBusy = true;
-    var note = q('general-config-note'); note.textContent = 'Processing…';
-    URF.request('general_config_edit', {action:action,revision:cfgRevision,changes:changes}).then(function(resp) {
-        if (authLost(resp)) { setToken(''); showLogin(); }
-        cfgBusy = false;
+    var changes = action === 'load' || action === 'discard' ? [] :
+        fields.map(function(f) {return {section:f.section,key:f.key,value:f.input.value};});
+    var request = {action:action,revision:cfgRevision,changes:changes};
+    if (draftWrite) request.draft_revision = cfgDraftRevision;
+    cfgSetBusy(true);
+    note.textContent = 'Processing…';
+    try {
+        var resp = await URF.request('general_config_edit', request);
+        if (!cfgCurrent(serial) || cfgAuthLost(resp)) return;
+        if (resp.status !== 'ok') {
+            note.textContent = resp.message || (draftWrite ? 'Draft operation failed. Refresh saved settings before trying again.' : 'Operation failed.');
+            return;
+        }
         note.textContent = resp.message || 'Operation completed.';
-        if (resp.status !== 'ok') return;
         if (action === 'load') {
-            cfgFields.forEach(function(f) { f.input.value = f.original; });
-            resp.changes.forEach(function(c) { var f = cfgFields.find(function(f){return f.section===c.section && f.key===c.key;}); if(f) f.input.value=c.value; });
-            cfgSyncProtocols();
-        }
-        if (action === 'apply') {
+            cfgLoadValues(resp.changes, 'draft', note);
+        } else if (action === 'stage') {
+            cfgReadDraft({draft_exists:true,draft_revision:resp.draft_revision});
+            cfgDraftMayBeStale = false;
+            note.textContent = 'Draft saved separately. No restart happened and running settings did not change.';
+            if (cfgDraftRevision === null) note.textContent += ' Refresh saved settings before changing the draft again.';
+        } else if (action === 'discard') {
+            cfgDraftExists = false; cfgDraftRevision = ''; cfgDraftMayBeStale = false;
+        } else if (action === 'apply') {
             cfgRevision = resp.revision;
-            var attempts = 0;
-            cfgBusy = true;
-            function verify() {
-                URF.request('general_config_list', {}).then(function(state) {
-                    var matches = changes.every(function(c) {
-                        if (c.section === 'MMDVM' && c.key === 'DynamicTimeout') return state.running_dynamic_timeout === Number(c.value);
-                        if (c.section === 'Modules' && /^Protocols[A-Z]$/.test(c.key)) {
-                            var actual = (state.running_module_protocols || {})[c.key.slice(-1)] || [];
-                            var expected = c.value.split(',').map(function(n){return n.trim();}).filter(Boolean);
-                            // Aliases can appear in the runtime list; verify requested names and rely on server reload status for exact set.
-                            return expected.length && expected.every(function(n){return actual.indexOf(n)!==-1;});
-                        }
-                        return false;
-                    });
-                    if (state.status === 'ok' && state.revision === cfgRevision && matches) {
-                        cfgBusy = false; fields.forEach(function(f,i){f.original = changes[i].value;}); note.textContent = 'Saved; requested running settings verified.'; return;
-                    }
-                    if (++attempts >= 30) {cfgBusy = false; note.textContent = 'Saved, but live application not confirmed. Refresh and inspect.'; return;}
-                    setTimeout(verify,1000);
-                }).catch(function(){cfgBusy=false;note.textContent='Saved, but verification failed.';});
-            }
-            verify();
+            fields.forEach(function(f,i) { f.original = changes[i].value; });
+            cfgDraftMayBeStale = true;
+            cfgSetBusy(true);
+            note.textContent = 'Saved; checking running settings…';
+            await cfgVerifyRunning(serial, changes, note);
         }
-    }).catch(function(){cfgBusy=false;note.textContent='Request failed; refresh before retrying.';});
+    } catch (e) {
+        if (cfgCurrent(serial)) note.textContent = 'Request failed; refresh before retrying.';
+    } finally {
+        if (cfgCurrent(serial)) cfgSetBusy(false);
+    }
+}
+
+function cfgLoadValues(changes, source, note) {
+    if (!Array.isArray(changes)) { note.textContent = 'Unable to load the ' + source + '.'; return; }
+    var matches = changes.map(function(c) {
+        return {change: c, field: cfgFields.find(function(f) { return f.section === c.section && f.key === c.key; })};
+    }).filter(function(entry) { return entry.field && typeof entry.change.value === 'string'; });
+    if (matches.some(function(entry) {
+        return entry.field.input.value !== entry.field.original && entry.field.input.value !== entry.change.value;
+    }) && !confirm('Replace unsaved edits to settings in this ' + source + '? Other edits will stay in the form.')) {
+        note.textContent = 'Nothing loaded. Your edits are unchanged.';
+        return;
+    }
+    matches.forEach(function(entry) {
+        entry.field.input.value = entry.change.value;
+        var group = entry.field.input.closest('details');
+        if (group) group.open = true;
+    });
+    cfgSyncProtocols();
+    var skipped = changes.length - matches.length;
+    note.textContent = (matches.length ? 'Loaded ' + matches.length + ' settings from the ' + source + '.' : 'No matching editable settings in the ' + source + '.') +
+        (skipped ? ' ' + skipped + ' settings did not match this form and were not loaded.' : '') +
+        ' Nothing applied. Review the form before saving.';
+}
+
+async function cfgVerifyRunning(serial, changes, note) {
+    try {
+        for (var attempts = 0; attempts < 30 && cfgCurrent(serial); ++attempts) {
+            var state = await URF.request('general_config_list', {});
+            if (!cfgCurrent(serial) || cfgAuthLost(state)) return;
+            if (state.status === 'ok' && typeof state.draft_exists === 'boolean') {
+                cfgReadDraft(state);
+                cfgSetBusy(true);
+            }
+            if (state.status === 'ok' && state.revision === cfgRevision && changes.every(function(c) {
+                if (cfgIsName(c)) return (state.running_module_descriptions || {})[c.key.slice(-1)] === c.value;
+                if (c.section === 'MMDVM' && c.key === 'DynamicTimeout') return state.running_dynamic_timeout === Number(c.value);
+                if (c.section === 'Modules' && /^Protocols[A-Z]$/.test(c.key)) {
+                    var actual = (state.running_module_protocols || {})[c.key.slice(-1)] || [];
+                    var expected = cfgProtocolNames(c.value);
+                    // Runtime lists can include aliases; verify requested names as before.
+                    return expected.length && expected.every(function(n) {return actual.indexOf(n) !== -1;});
+                }
+                return false;
+            })) {
+                note.textContent = changes.some(cfgIsName) ? 'Changes are live.' : 'Saved; requested running settings verified.';
+                return;
+            }
+            if (attempts < 29) await new Promise(function(resolve) { setTimeout(resolve, 1000); });
+        }
+        if (cfgCurrent(serial)) note.textContent = 'Saved, but live application not confirmed. Refresh and inspect.';
+    } catch (e) {
+        if (cfgCurrent(serial)) note.textContent = 'Saved, but verification failed. Refresh and inspect.';
+    }
 }
 
 
-function listGeneralBackups() {
-    if (cfgBusy || !cfgRevision) return;
-    var host=q('general-backups'); host.textContent='Loading backup history…';
-    URF.request('general_config_backups',{action:'list'}).then(function(resp){
-        if (authLost(resp)) {setToken('');showLogin();}
-        host.textContent='';
-        if (resp.status!=='ok') {host.textContent=resp.message||'Backup list failed';return;}
-        if (!resp.backups.length) {host.textContent='No private configuration backups found.';return;}
-        resp.backups.forEach(function(b){
-            var button=document.createElement('button');button.className='btn small';button.style.margin='3px';
-            button.textContent='Preview '+new Date(b.timestamp*1000).toLocaleString();
-            button.onclick=function(){
-                if(cfgBusy) return;
-                if(cfgFields.some(function(f){return f.input.value!==f.original;}) && !confirm('Replace unsaved inputs with backup preview?')) return;
-                cfgBusy=true;
-                URF.request('general_config_backups',{action:'preview',backup_id:b.id,revision:cfgRevision}).then(function(r){
-                    cfgBusy=false;
-                    if(authLost(r)){setToken('');showLogin();}
-                    if(r.status!=='ok'){alert(r.message||'Preview failed');return;}
-                    cfgFields.forEach(function(f){f.input.value=f.original;});
-                    r.changes.forEach(function(c){var f=cfgFields.find(function(f){return f.section===c.section&&f.key===c.key;});if(f)f.input.value=c.value;});
-            cfgSyncProtocols();
-                    q('general-config-note').textContent='Loaded '+r.changes.length+' editable differences from backup. Nothing saved. Review the fields, then Validate, Stage draft, or Save & Apply live. Unsupported and sensitive settings excluded.';
-                }).catch(function(){cfgBusy=false;alert('Preview request failed');});
-            };
+async function listGeneralBackups() {
+    if (!mounted || cfgBusy || !cfgRevision) return;
+    var serial = cfgRequest, host = q('general-backups');
+    cfgSetBusy(true);
+    host.textContent = 'Loading backup history…';
+    try {
+        var resp = await URF.request('general_config_backups', {action:'list'});
+        if (!cfgCurrent(serial) || cfgAuthLost(resp)) return;
+        if (resp.status !== 'ok' || !Array.isArray(resp.backups)) {
+            host.textContent = resp.message || 'Backup list failed.';
+            return;
+        }
+        host.textContent = resp.backups.length ? '' : 'No private configuration backups found.';
+        resp.backups.forEach(function(b) {
+            var button = document.createElement('button');
+            button.type = 'button'; button.className = 'btn small'; button.style.margin = '3px';
+            button.textContent = 'Preview ' + new Date(b.timestamp * 1000).toLocaleString();
+            button.onclick = function() { previewGeneralBackup(b.id); };
             host.appendChild(button);
         });
-    }).catch(function(){host.textContent='Backup request failed';});
+    } catch (e) {
+        if (cfgCurrent(serial)) host.textContent = 'Backup request failed.';
+    } finally {
+        if (cfgCurrent(serial)) cfgSetBusy(false);
+    }
 }
 
+async function previewGeneralBackup(id) {
+    if (!mounted || cfgBusy || !cfgRevision) return;
+    var serial = cfgRequest, note = q('general-config-note');
+    cfgSetBusy(true);
+    note.textContent = 'Loading backup preview…';
+    try {
+        var resp = await URF.request('general_config_backups', {action:'preview',backup_id:id,revision:cfgRevision});
+        if (!cfgCurrent(serial) || cfgAuthLost(resp)) return;
+        if (resp.status !== 'ok') { note.textContent = resp.message || 'Preview failed.'; return; }
+        cfgLoadValues(resp.changes, 'backup preview', note);
+    } catch (e) {
+        if (cfgCurrent(serial)) note.textContent = 'Preview request failed.';
+    } finally {
+        if (cfgCurrent(serial)) cfgSetBusy(false);
+    }
+}
 
 async function reviewGeneralActivation() {
-    if (cfgBusy) return;
-    cfgBusy=true;
+    if (!mounted || cfgBusy || !cfgRevision || !cfgDraftExists) return;
+    var serial = cfgRequest;
+    cfgSetBusy(true);
     var note=q('general-activation-note');
     try {
         var r=await URF.request('general_config_activation',{action:'review'});
-        if(authLost(r)){setToken('');showLogin();return;}
+        if (!cfgCurrent(serial) || cfgAuthLost(r)) return;
         if(r.status!=='ok'){note.textContent=r.message||'Review failed';return;}
         var changes=r.changes.map(function(c){return '['+c.section+'] '+c.key+' = '+c.value;}).join('\n');
         if(!confirm('Activate this saved draft? All connected users of this reflector will disconnect.\n'+changes)) return;
         var a=await URF.request('general_config_activation',{action:'activate',revision:r.revision,draft_revision:r.draft_revision,confirmation:'RESTART'});
-        if(authLost(a)){setToken('');showLogin();return;}
+        if (!cfgCurrent(serial) || cfgAuthLost(a)) return;
         note.textContent=a.message||'Activation response received. Refresh status after reconnecting.';
-    } catch(e){note.textContent='Connection interrupted or request failed. Reconnect and check activation status before retrying.';}
-    finally{cfgBusy=false;}
+    } catch(e){if (cfgCurrent(serial)) note.textContent='Connection interrupted or request failed. Reconnect and check activation status before retrying.';}
+    finally{if (cfgCurrent(serial)) cfgSetBusy(false);}
 }
 async function generalActivationStatus() {
+    if (!mounted || cfgBusy || !cfgRevision) return;
+    var serial = cfgRequest;
     var note=q('general-activation-note');
     try {
         var r=await URF.request('general_config_activation',{action:'status'});
-        if(authLost(r)){setToken('');showLogin();return;}
+        if (!cfgCurrent(serial) || cfgAuthLost(r)) return;
         if(r.status!=='ok'){note.textContent=r.message||'Status unavailable';return;}
         note.textContent=(r.queued?'Activation pending. ':'')+(r.history||[]).map(function(h){return h.result+' — '+(h.timestamp||'');}).join(' | ');
         if(!note.textContent)note.textContent='No activation history.';
         note.textContent='Restart activation: M17 port or module membership. '+note.textContent;
-    }catch(e){note.textContent='Status unavailable; reconnect and retry.';}
+    }catch(e){if (cfgCurrent(serial)) note.textContent='Status unavailable; reconnect and retry.';}
 }
 
 var MARKUP = '' +
@@ -2091,7 +2231,28 @@ bmSettingsMarkup() +
 '                    <button class="btn quiet" onclick="URFAdmin.doBlockReset()">Back to urfd.ini</button>' +
 '                </div>' +
 '            </section>' +
-"<section class=\"admin-sec\" id=\"sec-general-config\"><header><h2>Reflector configuration</h2><button class=\"btn small quiet\" onclick=\"URFAdmin.refreshGeneralConfig()\">Refresh saved settings</button></header><p class=\"hint\">Saved INI values only, not verified running state. Editable fields are classified by application method. Restart-required drafts are separate from the active INI. Restart activation is disabled by default and requires explicit operator authorization. Only module membership and the M17 port are supported for restart activation. Credentials and unsupported settings are excluded or read-only.</p><div style=\"display:flex;flex-wrap:wrap;gap:6px;margin:8px 0\"><button class=\"btn small\" onclick=\"URFAdmin.editGeneralConfig('validate')\">Validate</button><button class=\"btn small\" onclick=\"URFAdmin.editGeneralConfig('stage')\">Stage draft</button><button class=\"btn small\" onclick=\"URFAdmin.editGeneralConfig('apply')\">Save &amp; Apply live</button><button class=\"btn small\" onclick=\"URFAdmin.editGeneralConfig('discard')\">Discard draft</button><button class=\"btn small\" onclick=\"URFAdmin.editGeneralConfig('load')\">Load saved draft</button></div><button class=\"btn small\" onclick=\"URFAdmin.listGeneralBackups()\">Backup history</button><div id=\"general-backups\"></div><button class=\"btn small\" onclick=\"URFAdmin.reviewGeneralActivation()\">Review / activate draft</button><button class=\"btn small\" onclick=\"URFAdmin.generalActivationStatus()\">Activation status</button><p id=\"general-activation-note\" role=\"status\"></p><p id=\"general-config-note\" role=\"status\"></p><div id=\"general-config-groups\">Click Refresh saved settings.</div></section>" +
+'            <section class="admin-sec" id="sec-general-config">' +
+'                <header><h2>Reflector configuration</h2><div style="display:flex;flex-wrap:wrap;gap:6px">' +
+'                    <button type="button" class="btn primary" data-config-action="save" onclick="URFAdmin.editGeneralConfig(\'save\')" disabled>Save changes</button>' +
+'                    <button type="button" class="btn" id="general-config-load" data-config-action="load" onclick="URFAdmin.editGeneralConfig(\'load\')" hidden>Load draft</button>' +
+'                    <button type="button" class="btn small quiet" data-config-action="refresh" onclick="URFAdmin.refreshGeneralConfig()">Refresh saved settings</button>' +
+'                </div></header>' +
+'                <p class="hint">These are your saved settings, which may differ from what is running. Live changes take effect without a restart. Changes that need a restart are saved as a separate draft; saving never restarts the reflector.</p>' +
+'                <div><p id="general-config-note" role="status"></p><p id="general-config-draft" class="hint" role="status"></p></div>' +
+'                <div id="general-config-groups"></div>' +
+'                <details id="general-config-advanced"><summary>Advanced</summary>' +
+'                    <p class="hint">Validate checks your edits without saving. Staging saves a separate draft without changing the running reflector. Restart activation is off by default, requires explicit authorization, and supports only module membership or the M17 port.</p>' +
+'                    <div style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0">' +
+'                        <button type="button" class="btn small" data-config-action="validate" onclick="URFAdmin.editGeneralConfig(\'validate\')" disabled>Validate</button>' +
+'                        <button type="button" class="btn small" data-config-action="stage" onclick="URFAdmin.editGeneralConfig(\'stage\')" disabled>Stage draft</button>' +
+'                        <button type="button" class="btn small danger" data-config-action="discard" onclick="URFAdmin.editGeneralConfig(\'discard\')" disabled>Discard draft</button>' +
+'                        <button type="button" class="btn small" data-config-action="backups" onclick="URFAdmin.listGeneralBackups()" disabled>Backup history</button>' +
+'                        <button type="button" class="btn small" data-config-action="activate" onclick="URFAdmin.reviewGeneralActivation()" disabled>Review / activate draft</button>' +
+'                        <button type="button" class="btn small" data-config-action="status" onclick="URFAdmin.generalActivationStatus()" disabled>Activation status</button>' +
+'                    </div>' +
+'                    <div id="general-backups"></div><p id="general-activation-note" role="status"></p>' +
+'                </details>' +
+'            </section>' +
 '            <section class="admin-sec" id="sec-maint">' +
 '                <header><h2>Maintenance</h2></header>' +
 "<h3>Reflector Maintenance</h3>\n<div class=\"form-row\">\n<button class=\"btn\"\nonclick=\"URFAdmin.reloadURFConfig()\">\nReload configuration\n</button>\n<button class=\"btn danger\"\nonclick=\"URFAdmin.restartURFService()\">\nRestart URFD-NG\n</button>\n</div>\n<p class=\"hint\">\nRestarting disconnects all reflector users.\n</p>\n" +
@@ -2147,6 +2308,7 @@ URF.pages.admin = {
     mount: function (el) {
         mounted = true;
         el.innerHTML = MARKUP;
+        cfgReset();
         // remote module letters A to Z
         var s = q('dcs-remote-mod');
         for (var i = 65; i <= 90; i++) { var o = document.createElement('option'); o.value = o.textContent = String.fromCharCode(i); s.appendChild(o); }
@@ -2196,7 +2358,7 @@ URF.pages.admin = {
         if (URF.state.connected) resume();
         else showLogin();
     },
-    unmount: function () { mounted = false; cancelBMEdit(); stopRefresh(); },
+    unmount: function () { mounted = false; cancelBMEdit(); cfgReset(); stopRefresh(); },
     update: function () {}
 };
 

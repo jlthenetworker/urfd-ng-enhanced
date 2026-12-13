@@ -9,6 +9,8 @@ import time
 from playwright.sync_api import sync_playwright, expect
 from mmdvm_admin_browser import check_mmdvm_module_picker
 from mmdvm_client_editor_smoke import run as check_mmdvm_editor_persistence
+from general_config_browser import check_general_config
+from module_names_browser import check_module_names
 
 ROOT=Path(__file__).resolve().parents[1]
 INI=Path('/usr/local/etc/urfd-ng/urfd.ini')
@@ -51,6 +53,8 @@ def main():
         with sync_playwright() as p:
             browser=p.chromium.launch(headless=True,args=['--no-sandbox'])
             check_mmdvm_module_picker(browser)
+            check_general_config(browser)
+            check_module_names(browser)
             context=browser.new_context()
             page=context.new_page()
             page.set_default_timeout(30000)
@@ -75,6 +79,9 @@ def main():
             print('[PASS] Browser rejected incorrect password and authenticated over real WebSocket',flush=True)
             section=page.locator('#sec-general-config')
             def click(name):
+                advanced=section.locator('#general-config-advanced')
+                if name in ('Validate','Stage draft','Review / activate draft','Activation status') and not advanced.evaluate('(e) => e.open'):
+                    advanced.locator('summary').click()
                 section.get_by_role('button',name=name,exact=True).click()
             def refresh():
                 # Unsaved input refresh prompt is expected after staging or reconnect.

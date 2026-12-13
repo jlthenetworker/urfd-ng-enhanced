@@ -185,7 +185,7 @@ def check_mmdvm_module_permissions(browser):
         module_a.get_by_role('button', name='Select all').click()
         expect(outbound).not_to_be_checked()
         outbound.check()
-        config.get_by_role('button', name='Save & Apply live').click()
+        config.get_by_role('button', name='Save changes', exact=True).click()
         expect(page.locator('#general-config-note')).to_have_text('Saved; requested running settings verified.')
         assert page.evaluate('fixture.changes') == [{
             'action': 'apply', 'revision': 'initial', 'changes': [
