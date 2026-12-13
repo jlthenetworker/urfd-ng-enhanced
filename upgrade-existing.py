@@ -229,10 +229,14 @@ class NativeHost:
                  {'Wants': set(), 'Requires': {'sysinit.target'}, 'WantedBy': set(),
                   'After': common_after | {'time-set.target', 'time-sync.target'},
                   'Before': common_before | {'timers.target', SERVICE}}),
-                (SERVICE, {'Triggers': '', 'TriggeredBy': TIMER, 'Type': 'oneshot', 'User': 'root',
+                (SERVICE, {'Triggers': '', 'Type': 'oneshot', 'User': 'root',
                            'Group': 'root', 'KillMode': 'control-group', 'RemainAfterExit': 'no'},
                  {'Wants': {'network-online.target'}, 'Requires': {'sysinit.target', 'system.slice'},
                   'WantedBy': set(), 'Before': common_before,
+                  # The manager can garbage-collect the inactive timer between
+                  # queries. Require its forward Triggers edge above, and
+                  # reject any foreign reverse trigger when reading the worker.
+                  'TriggeredBy': {TIMER},
                   'After': common_after | {'network-online.target', 'basic.target', 'system.slice',
                                             'systemd-journald.socket', TIMER}})):
             exact.update(dict.fromkeys(empty, ''), FragmentPath='/etc/systemd/system/' + unit,

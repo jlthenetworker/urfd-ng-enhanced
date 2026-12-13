@@ -144,6 +144,41 @@ class UpgradeTests(unittest.TestCase):
                 self.assertRaisesRegex(self.cli.UpgradeError, 'timer unit'):
             host.assert_updater_contract()
 
+    def test_real_noble_unit_contract_allows_reclaimed_inactive_timer(self):
+        host = object.__new__(self.cli.NativeHost)
+        # Captured from a fresh Ubuntu 24.04 systemd 255.4 manager with the
+        # unchanged, disabled timer and static service; neither unit started.
+        common: dict[str, str] = dict.fromkeys(('DropInPaths', 'SourcePath', 'OnFailure', 'OnSuccess', 'OnFailureOf', 'OnSuccessOf',
+                                'PartOf', 'ConsistsOf', 'BindsTo', 'BoundBy', 'Requisite', 'RequisiteOf',
+                                'RequiredBy', 'Upholds', 'UpheldBy', 'PropagatesStopTo', 'StopPropagatedFrom',
+                                'JoinsNamespaceOf', 'WantedBy', 'ConflictedBy', 'TriggeredBy'), '')
+        common.update(LoadState='loaded', NeedDaemonReload='no', Transient='no', DefaultDependencies='yes',
+                      FailureAction='none', SuccessAction='none', StartLimitAction='none', JobTimeoutAction='none',
+                      Conflicts='shutdown.target')
+        timer = dict(common, FragmentPath='/etc/systemd/system/' + self.cli.TIMER, Triggers=self.cli.SERVICE,
+                     Wants='', Requires='sysinit.target', After='sysinit.target',
+                     Before='timers.target ' + self.cli.SERVICE + ' shutdown.target')
+        service = dict(common, FragmentPath='/etc/systemd/system/' + self.cli.SERVICE, Triggers='',
+                       Type='oneshot', RemainAfterExit='no', User='root', Group='root', KillMode='control-group',
+                       Requires='system.slice sysinit.target', Wants='network-online.target', Before='shutdown.target',
+                       After='system.slice sysinit.target network-online.target systemd-journald.socket basic.target')
+        typed_commands = SimpleNamespace(_unit_commands=lambda *_: None)
+        def fields(unit, keys):
+            return {key: value for key, value in (timer if unit == self.cli.TIMER else service).items() if key in keys}
+
+        with patch.object(host, 'assert_updater_idle'), patch.object(host, 'unit_fields', side_effect=fields), \
+                patch.object(self.cli.importlib, 'import_module', return_value=typed_commands):
+            host.assert_updater_contract()
+            service['TriggeredBy'] = self.cli.TIMER
+            host.assert_updater_contract()
+            service['TriggeredBy'] = 'unrelated.timer'
+            with self.assertRaisesRegex(self.cli.UpgradeError, 'timer unit'):
+                host.assert_updater_contract()
+            service['TriggeredBy'] = ''
+            timer['Triggers'] = ''
+            with self.assertRaisesRegex(self.cli.UpgradeError, 'timer unit'):
+                host.assert_updater_contract()
+
     def test_bootstrap_uses_native_timeouts_not_an_outer_kill_deadline(self):
         host = object.__new__(self.cli.NativeHost)
         host.publisher = Path('/not-used')
