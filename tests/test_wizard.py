@@ -1,4 +1,7 @@
 import configparser, getpass, io, json, os, pathlib, runpy, secrets, signal, subprocess, tempfile, unittest, warnings
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from unittest.mock import MagicMock, patch
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 
@@ -10,6 +13,68 @@ def load_wizard():
         return import_module('wizard')
 
 class WizardTests(unittest.TestCase):
+    def test_fresh_build_does_not_reuse_local_binaries_or_objects(self):
+        wizard = load_wizard()
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            source = root / 'source/reflector'
+            source.mkdir(parents=True)
+            config = root / 'source/config'
+            config.mkdir()
+            (config / 'urfd.mk').write_text('DHT = false\n')
+            for name in ('AdminSocket.cpp', 'Makefile', 'urfd', 'inicheck', 'dbutil',
+                         'AdminSocket.o', 'AdminSocket.d', 'urfd.mk'):
+                (source / name).write_text(name)
+            def inspect_staged_source(*args, **_):
+                staged = pathlib.Path(args[args.index('-C') + 1])
+                self.assertEqual({item.name for item in staged.iterdir()},
+                                 {'AdminSocket.cpp', 'Makefile', 'urfd.mk'})
+                self.assertEqual((staged / 'AdminSocket.cpp').read_text(), 'AdminSocket.cpp')
+                self.assertEqual((staged / 'urfd.mk').read_text(), 'DHT = false\n')
+                raise RuntimeError('stop at build boundary')
+
+            with patch.object(wizard, 'ROOT', root), patch.object(wizard, 'assert_fresh'), \
+                    patch.object(wizard, 'run', side_effect=inspect_staged_source), \
+                    patch('sys.stdin', io.StringIO('INSTALL ON FRESH VM\n')), \
+                    patch.object(wizard, 'generate', return_value={}):
+                with self.assertRaisesRegex(RuntimeError, 'stop at build boundary'):
+                    wizard.install({'protocols': ()})
+            self.assertEqual((source / 'urfd').read_text(), 'urfd')
+
+    def test_fresh_dashboard_check_rejects_stale_or_missing_served_scripts(self):
+        wizard = load_wizard()
+
+        class QuietHandler(SimpleHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            for tree in ('installed', 'served'):
+                path = root / tree
+                (path / 'js').mkdir(parents=True)
+                (path / 'index.html').write_text('<script src="js/dashboard.js"></script>'
+                                                '<script src="js/admin.js"></script>')
+                (path / 'js/admin.js').write_text('/* Admin */')
+                (path / 'js/dashboard.js').write_text('/* Dashboard */')
+            handler = partial(QuietHandler, directory=str(root / 'served'))
+            with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
+                serving = Thread(target=server.serve_forever, daemon=True)
+                serving.start()
+                try:
+                    port = server.server_port
+                    wizard.verify_dashboard(root / 'installed', port=port)
+                    (root / 'served/js/admin.js').write_text('/* old Admin */')
+                    with self.assertRaisesRegex(RuntimeError, 'js/admin.js'):
+                        wizard.verify_dashboard(root / 'installed', port=port)
+                    (root / 'served/js/admin.js').write_text('/* Admin */')
+                    (root / 'served/js/dashboard.js').unlink()
+                    with self.assertRaisesRegex(RuntimeError, 'js/dashboard.js'):
+                        wizard.verify_dashboard(root / 'installed', port=port)
+                finally:
+                    server.shutdown()
+                    serving.join()
+
     def invoke(self,out,answers,*opts):
         return subprocess.run(['sh',str(ROOT/'setup.sh'),'--output',str(out),*opts],input=answers,text=True,capture_output=True,timeout=15)
     def test_preview_private(self):

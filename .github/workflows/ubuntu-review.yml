@@ -61,13 +61,23 @@ jobs:
           done
       - name: Install isolated loopback reflector
         run: printf 'URF999\nABC\nM17,YSF,MMDVM\nINSTALL ON FRESH VM\n' | sudo ./setup.sh --install
+      - name: Verify fresh installer includes the Admin features
+        run: |
+          cmp source/dashboard/js/admin.js /usr/local/share/urfd-ng/dashboard/js/admin.js
+          cmp source/dashboard/js/dashboard.js /usr/local/share/urfd-ng/dashboard/js/dashboard.js
+          sudo unshare --net sh -ec '
+            ip link set lo up
+            python3 tests/mmdvm_client_editor_smoke.py /usr/local/bin/urfd-ng
+            python3 tests/urf_peer_links_smoke.py /usr/local/bin/urfd-ng
+            python3 tests/module_names_smoke.py /usr/local/bin/urfd-ng
+          '
       - name: Verify native services and update
         run: |
           sudo systemctl is-active urfd-ng urf-review-web urf-config-supervisor
           sudo sh -c 'sha256sum /usr/local/etc/urfd-ng/urfd.ini > /root/urf-review-ini.sha'
           printf 'UPDATE REVIEW VM\n' | sudo ./update.sh --apply
           sudo sha256sum -c /root/urf-review-ini.sha
-      - name: Loopback live module names
+      - name: Verify live module names after manual update
         run: |
           sudo unshare --net sh -ec 'ip link set lo up; python3 tests/module_names_smoke.py /usr/local/bin/urfd-ng'
       - name: Native failed-update recovery acceptance

@@ -3,6 +3,7 @@
 import argparse
 import getpass
 import hashlib
+from http.client import HTTPConnection
 import ipaddress
 import json
 import os
@@ -274,6 +275,23 @@ def receive_admin_password(name):
     return password
 
 
+def verify_dashboard(dashboard, *, port=8080):
+    """Confirm the private listener serves this installation's browser entry points."""
+    assets = ('js/dashboard.js', 'js/admin.js')
+    server = HTTPConnection('127.0.0.1', port, timeout=5)
+    try:
+        for name in ('index.html', *assets):
+            expected = (dashboard / name).read_bytes()
+            if not expected or (name == 'index.html' and not all(asset.encode() in expected for asset in assets)):
+                raise RuntimeError('Incomplete installed dashboard: ' + name)
+            server.request('GET', '/' if name == 'index.html' else '/' + name)
+            with server.getresponse() as response:
+                if response.status != 200 or response.read(len(expected) + 1) != expected:
+                    raise RuntimeError('Installed dashboard HTTP check failed: ' + name)
+    finally:
+        server.close()
+
+
 def install(options, https=None, *, admin_password_socket=None):
     assert_fresh()
     if https: tls.preflight(*https)
@@ -298,7 +316,11 @@ def install(options, https=None, *, admin_password_socket=None):
         p.mkdir(mode=mode); created.append(p)
     # Build in a private temporary copy; never use upstream make install.
     with tempfile.TemporaryDirectory(prefix='urf-native-build-') as tmp:
-        src=Path(tmp)/'reflector'; shutil.copytree(ROOT/'source/reflector',src)
+        src=Path(tmp)/'reflector'
+        # Prior builds in the checkout may predate its Admin features or use
+        # different flags. Never let make reuse those artifacts or dependencies.
+        shutil.copytree(ROOT/'source/reflector', src, ignore=shutil.ignore_patterns(
+            '*.o', '*.d', 'urfd', 'inicheck', 'dbutil', 'urfd.mk'))
         shutil.copyfile(ROOT/'source/config/urfd.mk',src/'urfd.mk')
         run('/usr/bin/time','-v','make','-C',str(src),'-j1','DHT=false','CRED_SQLITE=false','CRED_MYSQL=false','CRED_PGSQL=false','urfd','inicheck',timeout=7200)
         assert_fresh()
@@ -340,9 +362,7 @@ def install(options, https=None, *, admin_password_socket=None):
                 except (OSError,ValueError,KeyError): pass
                 time.sleep(1)
             else: raise RuntimeError('Reflector monitor did not report healthy')
-            import urllib.request
-            with urllib.request.urlopen('http://127.0.0.1:8080/',timeout=5) as r:
-                if r.status!=200 or b'js/admin.js' not in r.read(): raise RuntimeError('Dashboard HTTP check failed')
+            verify_dashboard(WEB)
             if https:
                 host,email=https
                 tls.issue(host,email,run)
