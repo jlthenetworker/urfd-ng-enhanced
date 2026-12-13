@@ -56,16 +56,18 @@ def systemctl(*args, **kwargs):
 def fresh(*, masked):
     paths = [h.TRUSTED, h.STATE, h.INI.parent, WEB, CONFIG, DROP_IN,
              WEB.parent / 'urf-fixture-other.txt', Path('/etc/urf-review-nginx.conf'),
-             Path('/usr/local/share/urfd-ng'), Path('/usr/local/etc/urfd'),
+             Path('/usr/local/share/urfd-ng'),
              Path('/usr/local/bin/urfd-ng'), Path('/usr/local/bin/urfd-inicheck'),
-             Path('/usr/local/bin/urfd'), Path('/usr/local/bin/tcd'),
              Path('/usr/local/sbin/urf-config-supervisor')]
+    # Alternate binaries/configs outside these destinations are never opened
+    # or overwritten. Still refuse any conflicting loaded service or port.
     absent_units = (REFLECTOR, SUPERVISOR, 'urf-review-web.service', 'urfd.service', 'tcd.service',
                     'tcd-ng.service', 'mrefd.service', 'urf-approved-update.service', 'urf-approved-update.timer')
     if not masked:
         paths += [MASK, Path('/usr/sbin/lighttpd'), Path('/etc/lighttpd')]
         absent_units += (LIGHTTPD,)
-    h.require(not any(os.path.lexists(p) for p in paths), 'Existing install or fixture path; refusing overwrite')
+    conflicts = [str(path) for path in paths if os.path.lexists(path)]
+    h.require(not conflicts, 'Existing install or fixture paths; refusing overwrite: ' + ', '.join(conflicts))
     for unit in absent_units:
         state = systemctl('show', '--property=LoadState', '--value', unit, check=False)
         h.require(state.stdout.strip() == b'not-found', f'Unexpected existing unit: {unit}')

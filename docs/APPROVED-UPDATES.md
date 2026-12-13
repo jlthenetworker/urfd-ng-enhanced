@@ -23,7 +23,7 @@ The trusted key is a software publisher key, not your dashboard password or an S
 
 ## Install the trusted worker helpers
 
-The commands below are for a disposable native test host during review. Run them from a trusted, verified checkout containing this updater. In addition to the native build dependencies, the host needs Python 3.12 or later, Git, `curl`, `ssh-keygen`, `prlimit`, `libseccomp2`, and a non-setuid Bubblewrap with working Linux namespaces. The local sandbox test used Bubblewrap 0.11.1. If the OS denies the sandbox or a prerequisite is missing, stop; do not disable OS security protections to make the updater run. Replace `/path/to/publisher.pub` with the path to the verified publisher public key.
+The commands below are for a disposable native test host during review. Run them from a trusted, verified checkout containing this updater. In addition to the native build dependencies, the host needs Python 3.12 or later, Git, `curl`, `ssh-keygen`, `prlimit`, `libseccomp2`, and a non-setuid Bubblewrap with working Linux namespaces. On Ubuntu 24.04 with AppArmor's unprivileged user namespace restriction, the disposable GitHub runner tests the stock Bubblewrap binary and can load Ubuntu's `bwrap-userns-restrict` profile from `apparmor-profiles` if needed. This is not an updater action on operator hosts. If the OS denies the sandbox or a prerequisite is missing, stop; do not disable OS security protections to make the updater run. Replace `/path/to/publisher.pub` with the path to the verified publisher public key.
 
 ```sh
 ssh-keygen -lf /path/to/publisher.pub -E sha256
