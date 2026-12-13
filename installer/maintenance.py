@@ -131,13 +131,16 @@ def verify(files=None, *, raw_manifest=None):
     safe(w.STATE/'health-policy.json',0o600)
     return expected
 
+SUPERVISOR_MIGRATION = 'legacy-supervisor-migration.json'
+
 def require_no_activation():
     ini = w.DATA / 'urfd.ini'
     supervisor_journal = w.STATE / 'transaction.json'
+    migration = w.STATE / SUPERVISOR_MIGRATION
     paths = [Path(str(ini) + suffix) for suffix in (
         '.activation-enabled', '.activation-request.json',
         '.activation-transaction.json', '.general-draft.json')]
-    for path in (*paths, supervisor_journal):
+    for path in (*paths, supervisor_journal, migration):
         safe_parents(path)
         try:
             path.lstat()
@@ -145,6 +148,8 @@ def require_no_activation():
             continue
         except OSError:
             raise RuntimeError('Cannot confirm native activation state; refusing maintenance') from None
+        if path == migration:
+            raise RuntimeError('Unresolved supervisor migration; refusing maintenance')
         raise RuntimeError('Activation or saved draft present; refusing maintenance')
 
 @contextlib.contextmanager

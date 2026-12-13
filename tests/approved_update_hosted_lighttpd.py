@@ -1,19 +1,24 @@
-"""Synthetic legacy Lighttpd install on a fresh GitHub-hosted VM; not a migration tool."""
+"""Synthetic legacy Lighttpd acceptance on fresh GitHub-hosted VMs only."""
 import argparse
 import base64
 from configparser import ConfigParser
 import hashlib
-from contextlib import closing
+from contextlib import closing, contextmanager
 from http.client import HTTPSConnection
+from importlib import import_module
 import json
 import os
 from pathlib import Path
+import re
+import runpy
 import socket
 import ssl
 import stat
 import sys
+import tarfile
 import tempfile
 import time
+from unittest.mock import patch
 
 # Python -I excludes the script directory. Load the sibling test helper only;
 # the worker separately validates its own installed modules before using them.
@@ -29,6 +34,8 @@ CONFIG = Path('/etc/urf-approved-update-lighttpd-fixture')
 LIGHTTPD = 'lighttpd.service'
 REFLECTOR = 'urfd-ng.service'
 SUPERVISOR = 'urf-config-supervisor.service'
+TIMER = 'urf-approved-update.timer'
+UPDATE_SERVICE = 'urf-approved-update.service'
 UNITS = (REFLECTOR, LIGHTTPD, SUPERVISOR)
 UNITDIR = Path('/etc/systemd/system')
 MASK = UNITDIR / LIGHTTPD
@@ -37,6 +44,17 @@ MANIFEST = h.STATE / 'install-manifest.json'
 RECEIPT = h.STATE / 'approved-update-lighttpd-receipt.json'
 LEGACY = b'\nURF999 unreceipted Lighttpd fixture\n'
 NEXT = b'\nURF999 second signed Lighttpd fixture\n'
+MARKER = Path(str(h.INI) + '.activation-enabled')
+ARMED_POLICY = b'''{
+  "required_transcoder_sessions": 0,
+  "required_bridge_names": [],
+  "fixture_metadata": {"activation_allowed": true},
+  "activation_allowed": true
+}
+'''
+MONITOR_POLICY = ARMED_POLICY.replace(b'  "activation_allowed": true\n', b'  "activation_allowed": false\n')
+FIXTURE_ASSETS = ('css/dashboard.css', 'favicon.svg', 'fonts/SAIRA-OFL.txt', 'index.html',
+                  'js/admin.js', 'js/countries.js', 'js/dashboard.js')
 UNHEALTHY_LOG = 'URF999 synthetic candidate waiting without reflector listeners'
 # Stay running until stopped, so rollback tests the startup health gate (90 s)
 # without depending on whether systemd stop clears a failed unit's state.
@@ -62,7 +80,7 @@ def fresh(*, masked):
     # Alternate binaries/configs outside these destinations are never opened
     # or overwritten. Still refuse any conflicting loaded service or port.
     absent_units = (REFLECTOR, SUPERVISOR, 'urf-review-web.service', 'urfd.service', 'tcd.service',
-                    'tcd-ng.service', 'mrefd.service', 'urf-approved-update.service', 'urf-approved-update.timer')
+                    'tcd-ng.service', 'mrefd.service', UPDATE_SERVICE, TIMER)
     if not masked:
         # The runner can have a residual package configuration directory even
         # with no daemon installed. The fixture never writes into that tree.
@@ -103,9 +121,17 @@ def secure_parents():
         directory.chmod(stat.S_IMODE(mode) & ~0o022)
 
 
-def provision(tx, reflector, checker):
+def provision(tx, reflector, checker, *, migration=None):
     w = tx.w
     files = w.generate('URF999', ORIGIN + '/urf/', modules='ABC')
+    predecessor = h.ROOT / 'supervisor'
+    supervisor, engine, unit = ((predecessor / name).read_bytes() for name in
+                                ('urf-config-supervisor.py', 'activation-engine.py', SUPERVISOR))
+    if migration is not None:
+        h.require(tuple(map(h.sha, (supervisor, engine, unit))) ==
+                  (migration.SCRIPT_SHA, migration.ENGINE_SHA, migration.UNIT_SHA),
+                  'Fixture is not the exact reviewed supervisor, engine and unit predecessor')
+        files['health-policy.json'] = ARMED_POLICY
     protected = []
 
     def put(path, data, mode, *, protect=True):
@@ -121,12 +147,15 @@ def provision(tx, reflector, checker):
     w.DATA.mkdir(mode=0o700)
     w.STATE.mkdir(mode=0o700)
     for name, data in files.items():
-        put((w.STATE if name == 'health-policy.json' else w.DATA) / name, data, 0o600)
+        policy = name == 'health-policy.json'
+        put((w.STATE if policy else w.DATA) / name, data, 0o600, protect=not policy or migration is None)
+    if migration is not None:
+        put(MARKER, b'production-v1\n', 0o600, protect=False)
     put(w.BIN, reflector + LEGACY, 0o755, protect=False)
     put(w.CHECK, checker, 0o755)
     h.command(w.CHECK, '-q', h.INI)
-    put(w.SUP, (h.ROOT / 'supervisor/urf-config-supervisor.py').read_bytes(), 0o755)
-    put(w.STATE / 'activation-engine.py', (h.ROOT / 'supervisor/activation-engine.py').read_bytes(), 0o600)
+    put(w.SUP, supervisor, 0o755)
+    put(w.STATE / 'activation-engine.py', engine, 0o600)
     for directory in (WEB.parent.parent, WEB.parent, WEB):
         if not os.path.lexists(directory):
             public_dir(directory)
@@ -172,7 +201,7 @@ ExecStart=/usr/sbin/lighttpd -D -f {conf}
 IPAddressDeny=any
 IPAddressAllow=127.0.0.1/32
 ''', 0o644)
-    # Use the real normal monitor, but no restart policy for the test reflector.
+    # Use the pinned supervisor, but no restart policy for the test reflector.
     put(UNITDIR / REFLECTOR, f'''[Service]
 Type=simple
 ExecStart={w.BIN} {h.INI}
@@ -180,7 +209,7 @@ UMask=0077
 IPAddressDeny=any
 IPAddressAllow=127.0.0.1/32
 ''', 0o644)
-    put(UNITDIR / SUPERVISOR, (h.ROOT / 'supervisor' / SUPERVISOR).read_bytes(), 0o644)
+    put(UNITDIR / SUPERVISOR, unit, 0o644)
     h.command('/usr/sbin/lighttpd', '-tt', '-f', conf)
     systemctl('unmask', LIGHTTPD)
     systemctl('daemon-reload')
@@ -207,13 +236,14 @@ def services():
     return tuple(values)
 
 
-def monitor_ready(pid):
+def monitor_ready(pid, *, armed=False, since=0.0):
     try:
         sample = json.loads((h.STATE / 'health.json').read_bytes())
+        mode = 'distribution-activation' if armed else 'distribution-review-monitor'
         return (sample['pid'] == int(pid) and sample['healthy'] is True
-                and sample['mode'] == 'distribution-review-monitor' and sample['activation_enabled'] is False
+                and sample['mode'] == mode and sample['activation_enabled'] is armed and sample['timestamp'] >= since
                 and 0 <= time.time() - sample['timestamp'] < 15 and 'error' not in sample)
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError):
         return False
 
 
@@ -393,9 +423,245 @@ def exercise(api, tx, legacy, scratch, reflector, checker, fixture):
         print('[PASS] Real failed health gate restored software and receipt; no retry or web/monitor restart', flush=True)
 
 
+def fixture_worker(url, anchor, command, *args):
+    # Invoke the real installed worker CLI in a separate isolated interpreter.
+    # Only its source constructor and ancestry anchor are injected, never its
+    # configuration, state, signer verification or transaction implementation.
+    h.require(re.fullmatch(r'https://127\.0\.0\.1:[0-9]{1,5}/fixture\.git', url)
+              and command in ('offer-lighttpd', 'bootstrap-lighttpd'),
+              'Hosted worker supports only fixture HTTPS offer and bootstrap')
+    code = '''
+import runpy, sys
+path, url, anchor, *arguments = sys.argv[1:]
+main = runpy.run_path(path)['main']
+defaults = main.__globals__
+source = defaults['GitSource']
+defaults.update(GitSource=lambda: source(url), BOOTSTRAP_ANCHOR=anchor)
+raise SystemExit(main(arguments))
+'''
+    result = h.command('/usr/bin/python3', '-I', '-B', '-c', code, h.TRUSTED / 'approved_updates.py',
+                       url, anchor, command, *args, timeout=600, check=False)
+    h.require(result.returncode == 0, f'Installed worker refused fixture {command} ({result.returncode})')
+    return json.loads(result.stdout)
+
+
+@contextmanager
+def prevent_timer_transfer(state):
+    # The production launcher already holds worker and request locks during
+    # timer activation. Also move the synthetic policy aside so a due timer
+    # cannot race cleanup. Leave it held if cleanup cannot disarm the timer.
+    policy = state.path / 'policy.json'
+    held = state.path / '.hosted-timer-policy-held'
+    h.require(state.open(), 'Missing channel state before timer bookkeeping')
+    record, stamp = state.read('policy.json')
+    h.require(stamp is not None and record['mode'] == 'manual' and not os.path.lexists(held),
+              'Expected verified manual enrollment before timer bookkeeping')
+    policy.rename(held)
+    try:
+        yield
+    finally:
+        systemctl('stop', TIMER)
+        systemctl('stop', UPDATE_SERVICE)
+        for unit in (TIMER, UPDATE_SERVICE):
+            inactive = systemctl('show', '--property=ActiveState', '--value', unit)
+            h.require(inactive.stdout.strip() == b'inactive', 'Update timer or service did not quiesce')
+        systemctl('disable', '--no-reload', TIMER)
+        disabled = systemctl('is-enabled', TIMER, check=False)
+        h.require(disabled.returncode == 1 and disabled.stdout.strip() == b'disabled', 'Update timer did not disarm')
+        h.require(not os.path.lexists(policy), 'Update policy was unexpectedly recreated')
+        held.rename(policy)
+
+
+def bundle_for(git, scratch, first):
+    revision, approval = first
+    fingerprint = h.command('/usr/bin/ssh-keygen', '-l', '-E', 'sha256', '-f', git.public).stdout.decode().split()[1]
+    archive = scratch / 'upgrade.tar.gz'
+    h.command('/usr/bin/python3', '-I', '-B', h.ROOT / 'scripts/build-upgrade-bundle.py',
+              '--source', h.ROOT, '--publisher-key', git.public, '--fingerprint', fingerprint,
+              '--candidate', revision, '--approval', approval, '--output', archive)
+    with tarfile.open(archive, 'r:gz') as bundle:
+        bundle.extractall(scratch, filter='data')
+    root = scratch / 'urfd-ng-upgrade'
+    entry = runpy.run_path(str(root / 'upgrade-existing.py'))
+    entry['trust_bundle'](root)
+    release = entry['parse_release'](entry['read_release_file'](root / 'upgrade-release.json', 4096))
+    h.require((release.candidate, release.approval, release.fingerprint) == (revision, approval, fingerprint),
+              'Archived release descriptor did not match the fixture')
+    return root, entry, release
+
+
+def exercise_upgrade(scratch, reflector, checker):
+    git = h.FixtureGit(scratch)
+    files = {'source/dashboard/' + name: h.ROOT / 'source/dashboard' / name for name in FIXTURE_ASSETS}
+    anchor, first, admin = h.build_fixture(git, files, reflector, checker)
+    root, entry, release = bundle_for(git, scratch, first)
+    legacy = import_module('approved_update_lighttpd')
+    migration = import_module('legacy_supervisor_upgrade')
+    api = import_module('approved_updates')
+    web_check = import_module('upgrade_web_check')
+    h.require(set(FIXTURE_ASSETS) == set(legacy.tx.DASHBOARD), 'Signed fixture dashboard entries differ from updater')
+    sources, protected_paths, ca, cert = provision(legacy.tx, reflector, checker, migration=migration)
+    fixed = {path: snapshot(path) for path in protected_paths}
+    payload_paths = [legacy.w.BIN, *(WEB / name for name in sources)]
+    payload = {path: snapshot(path) for path in payload_paths}
+    old_assets = {name: payload[WEB / name][0] for name in sources}
+    other = {path: fixed[WEB.parent / path.lstrip('/')][0]
+             for path in ('/urf/operator-local.txt', '/urf-fixture-other.txt')}
+    initial = services()
+    deadline = time.monotonic() + 90
+    while not monitor_ready(initial[0][0], armed=True):
+        h.require(time.monotonic() < deadline, 'Legacy fixture never reported healthy activation mode')
+        time.sleep(1)
+    armed_marker = h.private_snapshot(MARKER)
+    armed_policy = h.private_snapshot(h.HEALTH_POLICY)
+    h.require(armed_marker[0] == b'production-v1\n' and armed_policy[0] == ARMED_POLICY,
+              'Fixture did not start with the requested activation marker and policy')
+
+    def preserve(snapshots):
+        h.require(not os.path.lexists(MANIFEST) and all(snapshot(path) == before for path, before in snapshots.items()),
+                  'Changed protected Lighttpd files, configuration, TLS, software or unit fragments')
+
+    dashboard(old_assets, other, ca, cert)
+    with h.https_fixture(api, scratch, git, anchor, opt_in=OPT_IN) as (source, observe):
+        web_checks = []
+
+        class FixtureHost(entry['NativeHost']):
+            def verify_web(self):
+                # Use the fixture CA without changing system trust. The real
+                # probe still checks TLS identity, the Lighttpd process, the
+                # exact installed bytes and the real proxied upgrade.
+                installed = os.path.lexists(RECEIPT)
+                with patch.object(web_check, 'CA_BUNDLE', ca):
+                    super().verify_web()
+                web_checks.append(installed)
+
+            def worker_command(self, command, *arguments):
+                h.require(command == ('offer-lighttpd' if self.migrated is None else 'bootstrap-lighttpd'),
+                          'Signed offer, supervisor migration and signed bootstrap ran out of order')
+                with observe(command):
+                    return fixture_worker(source.url, anchor, command, '--signing-key', str(self.publisher),
+                                          '--expected-fingerprint', self.release.fingerprint, *arguments)
+
+            migrated = None
+            enrolled_status = None
+
+            def migrate(self, plan):
+                h.require(plan.removes_marker and not plan.creates_policy and services() == initial,
+                          'Expected a still-running activation-capable supervisor with an explicit policy')
+                floor = h.private_snapshot(h.CHANNEL / 'approval-floor.json')
+                h.require(json.loads(floor[0]) == {'format': 1, 'number': '1', 'approval': first[1]},
+                          'Exact signed approval was not verified before migration')
+                actions = []
+                dispatch = self.supervisor.lighttpd._systemctl
+
+                def checked(action, unit, *args):
+                    if action != 'show':
+                        actions.append((action, unit, *args))
+                        h.require(actions == expected[:len(actions)], 'Unexpected systemd action during migration')
+                    output = dispatch(action, unit, *args)
+                    if action == 'stop':
+                        h.require(systemctl('show', '--property=ActiveState', '--value', SUPERVISOR).stdout.strip()
+                                  == b'inactive', 'Supervisor was not stopped before changing policy')
+                    return output
+
+                expected = [(verb, SUPERVISOR, '--job-mode=ignore-dependencies') for verb in ('stop', 'start')]
+                since = time.time()
+                self.supervisor.lighttpd._systemctl = checked
+                try:
+                    super().migrate(plan)
+                finally:
+                    self.supervisor.lighttpd._systemctl = dispatch
+                current = services()
+                h.require(actions == expected and current[:2] == initial[:2]
+                          and all(a != b for a, b in zip(current[2][:2], initial[2][:2]))
+                          and current[2][2:] == initial[2][2:] and monitor_ready(current[0][0], since=since),
+                          'Migration did not perform exactly one supervisor stop/start with fresh healthy monitor report')
+                h.require(not os.path.lexists(MARKER) and h.private_snapshot(h.HEALTH_POLICY)[0] == MONITOR_POLICY
+                          and not os.path.lexists(h.STATE / self.supervisor.ATTEMPT) and not os.path.lexists(RECEIPT)
+                          and not os.path.lexists(h.CHANNEL / 'policy.json')
+                          and h.private_snapshot(h.CHANNEL / 'approval-floor.json') == floor,
+                          'Migration did not preserve enrollment state or change only the intended activation policy')
+                backups = list(h.STATE.glob('legacy-supervisor-backup-*'))
+                h.require(len(backups) == 1 and stat.S_IMODE(backups[0].lstat().st_mode) == 0o700,
+                          'Expected one private migration backup')
+                backup = backups[0]
+                h.require(h.private_snapshot(backup / MARKER.name)[0] == armed_marker[0]
+                          and h.private_snapshot(backup / h.HEALTH_POLICY.name)[0] == armed_policy[0]
+                          and json.loads(h.private_snapshot(backup / 'result.json')[0]) == {'result': 'monitor-only'},
+                          'Migration backup did not retain the prior activation state')
+                preserve(fixed | payload)
+                dashboard(old_assets, other, ca, cert)
+                self.migrated = current
+                print('[PASS] Pinned active supervisor stopped and started once in monitor-only mode; '
+                      'reflector, Lighttpd and installed files preserved', flush=True)
+
+            def _activate_timer(self):
+                state = api.State()
+                self.enrolled_status = json.loads(h.private_snapshot(h.CHANNEL / 'status.json')[0])
+                receipt = h.sha(h.private_snapshot(RECEIPT)[0])
+                policy = h.private_snapshot(h.CHANNEL / 'policy.json')
+                h.require(json.loads(policy[0]) == {
+                    'format': 1, 'installed': first[0], 'receipt': receipt, 'signing_key': api.public_key(git.public),
+                    'mode': 'manual', 'layout': api.LIGHTTPD} and legacy.receipt_for_revision(first[0]) == receipt,
+                    'Expected exact signed manual enrollment before enabling any timer')
+                h.require(b'ConditionPathExists=' + os.fsencode(h.CHANNEL / 'policy.json') in
+                          (UNITDIR / UPDATE_SERVICE).read_bytes().splitlines(),
+                          'Update service is missing its installed-policy condition')
+                with observe('manual timer bookkeeping', download=False), prevent_timer_transfer(state):
+                    super()._activate_timer()
+                h.require(json.loads(h.private_snapshot(h.CHANNEL / 'status.json')[0]) == self.enrolled_status
+                          and h.private_snapshot(h.CHANNEL / 'policy.json') == policy,
+                          'Timer unexpectedly changed the enrollment or published update status')
+
+        host = FixtureHost(root, release)
+        with observe('cancelled archived upgrade', download=False):
+            h.require(entry['upgrade'](host, release, lambda _: 'no', lambda _: None) is False,
+                      'Cancelled bundle did not return without applying')
+        h.require(services() == initial and h.private_snapshot(MARKER) == armed_marker
+                  and h.private_snapshot(h.HEALTH_POLICY) == armed_policy
+                  and not any(os.path.lexists(path) for path in (h.TRUSTED, h.CHANNEL, RECEIPT,
+                                                                UNITDIR / TIMER, UNITDIR / UPDATE_SERVICE)),
+                  'Cancellation changed activation, services or updater installation')
+        preserve(fixed | payload)
+        answers = []
+        web_checks.clear()
+
+        def confirm(prompt):
+            answers.append(prompt)
+            h.require(len(answers) == 1, 'Archived upgrade requested an unexpected second confirmation')
+            return 'UPDATE'
+
+        h.require(entry['upgrade'](host, release, confirm, lambda _: None) is True and len(answers) == 1,
+                  'Archived orchestration did not complete with one confirmation')
+        h.require(web_checks == [False, True], 'Expected a real routing check before and after signed installation')
+        current = services()
+        h.require(host.migrated is not None and current[1:] == host.migrated[1:]
+                  and all(a != b for a, b in zip(current[0][:2], host.migrated[0][:2]))
+                  and current[0][2:] == host.migrated[0][2:] and monitor_ready(current[0][0]),
+                  'Signed bootstrap did not restart only the reflector into verified health')
+        preserve(fixed)
+        h.require(legacy.w.BIN.read_bytes() == reflector + h.APPROVED
+                  and not os.path.lexists(MARKER) and h.private_snapshot(h.HEALTH_POLICY)[0] == MONITOR_POLICY
+                  and not any(os.path.lexists(h.CHANNEL / name) for name in ('bootstrap.json', 'attempt.json', 'request.json')),
+                  'Signed bootstrap installed wrong bytes or left pending work')
+        verify_backup(set(), old_assets | {'urfd-ng': payload[legacy.w.BIN][0]})
+        dashboard(sources | {'js/admin.js': admin}, other, ca, cert)
+        cfg = ConfigParser(interpolation=None)
+        cfg.read_string(h.INI.read_text())
+        port = cfg['Admin'].getint('Port')
+        auth = h.request(port, cmd='auth', user='admin', **{'password': cfg['Admin']['Password']})
+        h.require(auth.get('status') == 'ok', 'Existing Admin credentials no longer authenticate')
+        status = h.request(port, cmd='software_update_status', token=auth['token'])
+        h.require(host.enrolled_status is not None
+                  and status == dict(status='ok', availability='ready', **host.enrolled_status),
+                  'Authenticated Admin did not report the exact enrolled manual release')
+        print('[PASS] Archived upgrade orchestration installed the exact signed release in manual mode; '
+              'HTTPS and authenticated Admin preserved; timer bookkeeping produced no update transfer', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('prepare-packages', 'accept'))
+    parser.add_argument('mode', choices=('prepare-packages', 'accept', 'accept-upgrade'))
     args = parser.parse_args()
     h.require_hosted(OPT_IN)
     h.require(os.getegid() == 0, 'Root group required')
@@ -407,6 +673,10 @@ def main():
     reflector = (h.ROOT / 'source/reflector/urfd').read_bytes()
     checker = (h.ROOT / 'source/reflector/inicheck').read_bytes()
     secure_parents()
+    if args.mode == 'accept-upgrade':
+        with tempfile.TemporaryDirectory(prefix='.urf-hosted-upgrade-', dir='/root') as scratch:
+            exercise_upgrade(Path(scratch), reflector, checker)
+        return
     api, tx = h.bootstrap()
     legacy = api.trusted_transaction(api.LIGHTTPD)
     fixture = provision(tx, reflector, checker)

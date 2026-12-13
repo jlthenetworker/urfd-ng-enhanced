@@ -59,6 +59,12 @@ class MaintenanceTests(unittest.TestCase):
         with m.locked():
             with self.assertRaises(BlockingIOError):
                 with m.locked():self.fail('lock should refuse contention')
+    def test_incomplete_supervisor_migration_blocks_ordinary_maintenance(self):
+        journal = w.STATE / 'legacy-supervisor-migration.json'
+        journal.touch()
+        with self.assertRaisesRegex(RuntimeError, 'supervisor migration'):
+            with m.locked():self.fail('lock should refuse an unfinished supervisor migration')
+        self.assertTrue(journal.is_file())
     def test_symlink(self):
         w.BIN.unlink();w.BIN.symlink_to(w.CHECK)
         with self.assertRaises(RuntimeError):m.verify()

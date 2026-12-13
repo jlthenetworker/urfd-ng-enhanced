@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       native_install:
-        description: Also test native install, update, uninstall and legacy Lighttpd (disposable hosted runners)
+        description: Also test native install, update, uninstall and the legacy Lighttpd upgrade (disposable hosted runners)
         type: boolean
         default: false
 permissions:
@@ -145,10 +145,18 @@ jobs:
           ! systemctl is-active --quiet urf-review-web
           ! systemctl is-active --quiet urf-config-supervisor
   native-lighttpd:
-    name: Native Lighttpd legacy layout
+    name: Native Lighttpd legacy layout (${{ matrix.scenario }})
     if: github.event_name == 'workflow_dispatch' && inputs.native_install
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: signed install, apply and rollback
+            mode: accept
+          - scenario: bundled upgrade from activation-capable supervisor
+            mode: accept-upgrade
     steps:
       - uses: actions/checkout@v4
         with:
@@ -161,17 +169,18 @@ jobs:
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_EVENT_NAME,RUNNER_OS,ImageOS,URF_APPROVED_UPDATE_HOSTED_LIGHTTPD \
             /usr/bin/python3 -I -B tests/approved_update_hosted_lighttpd.py prepare-packages
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential nlohmann-json3-dev libcurl4-gnutls-dev libopus-dev libssl-dev libwebsockets-dev pkg-config python3 iproute2 lighttpd lighttpd-mod-openssl bubblewrap apparmor-profiles git openssh-client openssl ca-certificates
+          sudo apt-get install -y --no-install-recommends build-essential nlohmann-json3-dev libcurl4-gnutls-dev libopus-dev libssl-dev libwebsockets-dev pkg-config python3 iproute2 lighttpd lighttpd-mod-openssl bubblewrap apparmor-profiles git curl openssh-client openssl ca-certificates libseccomp2
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_EVENT_NAME,RUNNER_OS,ImageOS,URF_APPROVED_UPDATE_HOSTED_SANDBOX \
             /usr/bin/python3 -I -B tests/approved_update_hosted_runner.py
       - name: Compile reflector and quiet configuration checker
         run: |
           cp source/config/urfd.mk source/reflector/urfd.mk
           make -C source/reflector -j1 DHT=false CRED_SQLITE=false CRED_MYSQL=false CRED_PGSQL=false urfd inicheck
-      - name: Signed first install, next update and rollback on synthetic Lighttpd host
+      - name: Verify ${{ matrix.scenario }} on synthetic Lighttpd host
         timeout-minutes: 12
         env:
           URF_APPROVED_UPDATE_HOSTED_LIGHTTPD: '1'
+          ACCEPTANCE_MODE: ${{ matrix.mode }}
         run: |
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_EVENT_NAME,RUNNER_OS,ImageOS,URF_APPROVED_UPDATE_HOSTED_LIGHTTPD \
-            /usr/bin/python3 -I -B tests/approved_update_hosted_lighttpd.py accept
+            /usr/bin/python3 -I -B tests/approved_update_hosted_lighttpd.py "$ACCEPTANCE_MODE"

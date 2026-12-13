@@ -955,10 +955,12 @@ class Worker:
             return
         self.state.write('approval-floor.json', {'format': 1, 'number': number, 'approval': approval})
 
-    def bootstrap_lighttpd(self, anchor, signing_key, revision=None, approval=None):
+    def bootstrap_lighttpd(self, anchor, signing_key, revision=None, approval=None, *, offer_only=False):
         """Offer or perform a first signed install; never label old bytes as a commit."""
         native = self.adapter(LIGHTTPD)
         preview = revision is None and approval is None
+        if offer_only and not preview:
+            raise Blocked('Release-offer verification never installs software')
         if not preview and not (valid_sha(revision) and valid_sha(approval)):
             raise Blocked('An exact revision and signed approval are required')
         self.state.open(create=True)
@@ -978,6 +980,11 @@ class Worker:
                     raise Blocked('No verified forward approval is available for Lighttpd bootstrap')
                 if self.state.read(f'retired-{candidate.sha}.json')[1] is not None:
                     raise Blocked('Previously attempted commit will not be retried')
+                # The bundle verifies the signed tree before preparing a
+                # legacy monitor. Candidate compatibility is required on every
+                # route; the install then independently verifies the host.
+                if offer_only:
+                    candidate.extract()
                 native.ready(candidate)
                 if preview:
                     return {'candidate': candidate.sha, 'approval': candidate.approval}
@@ -1351,6 +1358,9 @@ def main(argv=None):
     preview = commands.add_parser('preview-lighttpd', help='show the signed first-install offer without installing')
     preview.add_argument('--signing-key', type=Path, required=True)
     preview.add_argument('--expected-fingerprint', required=True)
+    offer = commands.add_parser('offer-lighttpd', help='verify the signed offer and source inventory; never installs')
+    offer.add_argument('--signing-key', type=Path, required=True)
+    offer.add_argument('--expected-fingerprint', required=True)
     bootstrap = commands.add_parser('bootstrap-lighttpd', help='install an exact signed first update for existing Lighttpd')
     bootstrap.add_argument('--signing-key', type=Path, required=True)
     bootstrap.add_argument('--expected-fingerprint', required=True)
@@ -1381,9 +1391,10 @@ def main(argv=None):
             key = public_key(args.signing_key, expected_fingerprint=args.expected_fingerprint)
             worker.configure(args.installed, key, args.mode, layout=args.layout)
             print(f'Approved updates enrolled in {args.mode} mode.')
-        elif args.command == 'preview-lighttpd':
+        elif args.command in ('preview-lighttpd', 'offer-lighttpd'):
             key = public_key(args.signing_key, expected_fingerprint=args.expected_fingerprint)
-            print(json.dumps(worker.bootstrap_lighttpd(BOOTSTRAP_ANCHOR, key), sort_keys=True))
+            result = worker.bootstrap_lighttpd(BOOTSTRAP_ANCHOR, key, offer_only=args.command == 'offer-lighttpd')
+            print(json.dumps(result, sort_keys=True))
         elif args.command == 'bootstrap-lighttpd':
             key = public_key(args.signing_key, expected_fingerprint=args.expected_fingerprint)
             result = worker.bootstrap_lighttpd(BOOTSTRAP_ANCHOR, key,
