@@ -708,8 +708,9 @@ def exercise_upgrade(scratch, reflector, checker):
         auth = h.request(port, cmd='auth', user='admin', **{'password': cfg['Admin']['Password']})
         h.require(auth.get('status') == 'ok', 'Existing Admin credentials no longer authenticate')
         status = h.request(port, cmd='software_update_status', token=auth['token'])
+        # A completed installation is visible but not a new offer to approve.
         h.require(host.enrolled_status is not None
-                  and status == dict(status='ok', availability='ready', **host.enrolled_status),
+                  and status == dict(status='ok', availability='read_only', **host.enrolled_status),
                   'Authenticated Admin did not report the exact enrolled manual release')
         print('[PASS] Archived upgrade orchestration installed the exact signed release in manual mode; '
               'HTTPS and authenticated Admin preserved; timer bookkeeping produced no update transfer', flush=True)
