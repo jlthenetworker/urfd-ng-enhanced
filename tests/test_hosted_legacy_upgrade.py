@@ -1,5 +1,7 @@
 """Local checks for the hosted harness's refusal and isolation boundaries."""
 from contextlib import contextmanager
+import fcntl
+from importlib import import_module
 import os
 from pathlib import Path
 import runpy
@@ -80,6 +82,65 @@ class HostedLegacyUpgradeTests(unittest.TestCase):
         with self.assertRaisesRegex(lighttpd.UpgradeStageFailed, '^manual timer activation / manual enrollment$'):
             with lighttpd.upgrade_stage('confirmed upgrade orchestration', error):
                 entry['upgrade'](host, release, lambda _: 'UPDATE', lambda _: None)
+
+    def test_migration_reports_original_refusal_even_if_rollback_also_fails(self):
+        with self.assertRaisesRegex(lighttpd.UpgradeStageFailed,
+                                    '^supervisor migration / stop verification / recovery not verified$') as err:
+            with lighttpd.upgrade_stage('supervisor migration', ValueError):
+                try:
+                    try:
+                        try:
+                            raise RuntimeError('Cannot establish supervisor is stopped')
+                        except RuntimeError:
+                            raise RuntimeError('Concurrent supervisor invocation during rollback') from None
+                    except RuntimeError:
+                        raise RuntimeError('Supervisor migration not verified; inspect private recovery evidence at /private/fixture') from None
+                except RuntimeError as exc:
+                    raise ValueError(str(exc)) from None
+        self.assertNotIn('/private/fixture', str(err.exception))
+
+    def test_migration_hides_unknown_exception_data_even_after_verified_restore(self):
+        with self.assertRaisesRegex(lighttpd.UpgradeStageFailed,
+                                    '^supervisor migration / unknown cause / prior state restored$') as err:
+            with lighttpd.upgrade_stage('supervisor migration', ValueError):
+                try:
+                    raise OSError('confidential fixture payload')
+                except OSError:
+                    raise ValueError('Supervisor migration failed; prior state restored; private backup at /private/fixture') from None
+        self.assertNotIn('confidential fixture payload', str(err.exception))
+        self.assertNotIn('/private/fixture', str(err.exception))
+
+    def test_migration_reports_busy_transaction_lock_through_suppressed_context(self):
+        with patch.object(sys, 'path', [str(lighttpd.h.ROOT / 'installer'), *sys.path]):
+            migration = import_module('legacy_supervisor_upgrade')
+        entry = runpy.run_path(str(lighttpd.h.ROOT / 'upgrade-existing.py'))
+        host = SimpleNamespace(supervisor=migration)
+        plan = migration.Plan(None, (), (), (), None, None, b'')
+        lock = self.scratch / 'transaction.lock'
+        with lock.open('x+b') as held:
+            lock.chmod(0o600)
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            info = os.fstat(held.fileno())
+            # Substitute root ownership for the scratch fixture, not the flock.
+            root_owned = os.stat_result((*info[:4], 0, *info[5:]))
+            with (patch.object(migration.lighttpd, '_root'), patch.object(migration, '_snapshot', return_value=plan),
+                  patch.object(migration.w, 'STATE', self.scratch), patch.object(migration.w, 'DATA', self.scratch),
+                  patch.object(migration.m, 'safe_parents'), patch.object(migration.os, 'fstat', return_value=root_owned),
+                  patch.object(migration, '_backup', side_effect=AssertionError('contended migration reached backup'))):
+                with self.assertRaises(lighttpd.UpgradeStageFailed) as err:
+                    with lighttpd.upgrade_stage('supervisor migration', entry['UpgradeError']):
+                        entry['NativeHost'].migrate(host, plan)
+        launcher = err.exception.__context__
+        assert launcher is not None
+        self.assertIsInstance(launcher, entry['UpgradeError'])
+        self.assertTrue(launcher.__suppress_context__)
+        refusal = launcher.__context__
+        assert refusal is not None
+        self.assertIsInstance(refusal, migration.Refused)
+        self.assertTrue(refusal.__suppress_context__)
+        self.assertIsInstance(refusal.__context__, BlockingIOError)
+        self.assertTrue(err.exception.__suppress_context__)
+        self.assertEqual(str(err.exception), 'supervisor migration / transaction lock busy')
 
     def test_archive_worker_refuses_nonfixture_source_and_polling_commands(self):
         with patch.object(lighttpd.h, 'command') as command:

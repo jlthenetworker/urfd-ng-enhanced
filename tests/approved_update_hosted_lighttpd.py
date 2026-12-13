@@ -476,6 +476,54 @@ class UpgradeStageFailed(Exception):
     """A fixed test diagnostic outside the launcher's RuntimeError handlers."""
 
 
+def migration_refusal(exc):
+    # Both the migrator and launcher suppress exception context for operators.
+    # On this synthetic host, recover the first refusal without printing it.
+    reasons = {
+        'Cannot establish supervisor is stopped': 'stop verification',
+        'Unexpected pending job for legacy installation': 'pending unit job',
+        'Supervisor lifecycle contract, reflector or Lighttpd invocation changed': 'loaded lifecycle drift',
+        'Native files or activation state changed during monitor migration': 'protected state drift',
+        'Unexpected supervisor invocation during migration': 'supervisor invocation drift',
+        'Fresh healthy monitor report was not verified': 'fresh monitor health',
+        'Unsafe file in managed native transaction': 'unsafe transaction file',
+        'Native transaction file changed while reading': 'transaction file read race',
+        'Native configuration transaction is busy': 'transaction lock busy',
+        'Supervisor migration plan changed; no service action taken': 'plan drift before service action',
+        'Supervisor migration plan changed before the first service operation': 'plan drift after checkpoint',
+    }
+    phases = {
+        '_snapshot': 'pre-write snapshot', '_lock': 'transaction lock', '_backup': 'migration checkpoint',
+        '_quiet': 'stop verification', '_before_write': 'pre-write verification',
+        '_install_monitor_policy': 'monitor policy write', '_start_and_verify': 'restart or health verification',
+        '_restore': 'rollback verification', '_transition': 'monitor transition', '_finish': 'migration completion',
+    }
+    reason, outcome = 'unknown cause', None
+    for _ in range(12):
+        message = str(exc)
+        if message.startswith('Supervisor migration failed; prior state restored;'):
+            outcome = 'prior state restored'
+        elif message.startswith('Supervisor migration not verified; inspect private recovery evidence'):
+            outcome = 'recovery not verified'
+        else:
+            phase = None
+            tb = exc.__traceback__
+            while tb is not None:
+                code = tb.tb_frame.f_code
+                if code.co_filename.endswith('/legacy_supervisor_upgrade.py'):
+                    phase = phases.get(code.co_name, phase)
+                tb = tb.tb_next
+            if phase == 'transaction lock' and isinstance(exc, BlockingIOError):
+                phase = 'transaction lock busy'
+            # Following the context inward prefers the original transition
+            # error over the error raised while attempting to restore it.
+            reason = reasons.get(message) or phase or 'unknown cause'
+        exc = exc.__cause__ or exc.__context__
+        if exc is None:
+            break
+    return f'{reason} / {outcome}' if outcome else reason
+
+
 @contextmanager
 def upgrade_stage(stage, refusal):
     """Name the failing synthetic acceptance phase without echoing payloads."""
@@ -501,9 +549,12 @@ def upgrade_stage(stage, refusal):
     try:
         yield
     except refusal as exc:
-        message = str(exc)
-        category = next((label for text, label in categories if text.casefold() in message.casefold()),
-                        'unclassified refusal')
+        if stage == 'supervisor migration':
+            category = migration_refusal(exc)
+        else:
+            message = str(exc).casefold()
+            category = next((label for text, label in categories if text.casefold() in message),
+                            'unclassified refusal')
         raise UpgradeStageFailed(f'{stage} / {category}') from None
 
 
