@@ -314,7 +314,11 @@ def _supervisor_unit():
             raise Refused('Unsupported loaded ExecStart for legacy supervisor')
     if props['PAMName'] or any(_environment_properties(SUPERVISOR_OBJECT, 'Service', UNIT_ENVIRONMENT)):
         raise Refused('Unsupported loaded legacy supervisor interpreter environment')
-    return props, (fragment.stamp, tuple(props[k] for k in keys if k not in ('ExecStart', 'ExecStartEx')))
+    # systemd dependency lists are unordered and can be reordered across stop/start.
+    # Compare their exact membership, but keep every scalar property exact.
+    contract = tuple(frozenset(props[k].split()) if k in SERVICE_EDGES else props[k]
+                     for k in keys if k not in ('ExecStart', 'ExecStartEx'))
+    return props, (fragment.stamp, contract)
 
 
 def _running(props):

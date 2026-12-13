@@ -184,6 +184,8 @@ class LegacySupervisorTests(unittest.TestCase):
                 self.assertEqual(checkpoint.stat().st_mode & 0o777, 0o600)
                 self.assertEqual((backup / self.marker.name).read_bytes(), self.marker.read_bytes())
                 self.assertTrue((backup / 'inventory.json').exists())
+                # Ubuntu can reorder dependency names when the unit is reloaded after stop.
+                self.overrides[w.UNITS[2]] = {'After': 'urfd-ng.service sysinit.target basic.target system.slice'}
             return self.systemd(argv, **kwargs)
 
         with patch.object(lighttpd.subprocess, 'run', side_effect=check):
@@ -196,6 +198,13 @@ class LegacySupervisorTests(unittest.TestCase):
         self.assertEqual(self.policy.stat().st_mode & 0o777, 0o600)
         self.assertEqual({p: (m._file_stamp(p.stat()), p.read_bytes()) for p in baseline}, baseline)
         self.assertIsNone(self.upgrade.prepare())
+
+    def test_lifecycle_still_detects_dependency_membership_drift(self):
+        plan = self.upgrade.prepare()
+        self.overrides[w.UNITS[2]] = {'After': 'system.slice sysinit.target urfd-ng.service'}
+        with self.assertRaisesRegex(self.upgrade.Refused, 'Supervisor lifecycle contract'):
+            self.upgrade._service_state(plan)
+        self.assertEqual(self.calls, [])
 
     def test_policy_retains_health_requirements_and_non_activation_literals(self):
         ini = b'[Transcoder]\nPort=10100\n[MMDVMClient.connected]\nEnable=true\n'
