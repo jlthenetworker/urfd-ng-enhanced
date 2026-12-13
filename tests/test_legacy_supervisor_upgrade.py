@@ -320,6 +320,30 @@ class LegacySupervisorTests(unittest.TestCase):
         self.assertTrue(self.upgrade.prepare().creates_policy)
         self.assertEqual(self.calls, [])
 
+    def test_confirmed_plan_ignores_reflector_dependency_order_after_reload(self):
+        self.put(self.marker, b'production-v1\n')
+        self.put(self.policy, b'{"activation_allowed":true,"required_bridge_names":[],"required_transcoder_sessions":0}')
+        self.sample()
+        plan = self.upgrade.prepare()
+        before = dict(self.pids)
+        # daemon-reload can reverse this list without changing the running unit.
+        self.overrides[lighttpd.REFLECTOR] = {'Requires': 'sysinit.target system.slice'}
+        result = self.upgrade.run(plan)
+        self.assertEqual(json.loads((result / 'result.json').read_bytes()), {'result': 'monitor-only'})
+        self.assertEqual(self.calls, ['stop', 'start'])
+        for unit in (lighttpd.REFLECTOR, lighttpd.OTHER_UNITS[0]):
+            self.assertEqual(self.pids[unit], before[unit])
+        self.assertFalse(self.marker.exists())
+
+    def test_confirmed_plan_refuses_reflector_dependency_membership_drift(self):
+        plan = self.upgrade.prepare()
+        # The remaining member is individually supported but the plan changed.
+        self.overrides[lighttpd.REFLECTOR] = {'Requires': 'sysinit.target'}
+        with self.assertRaisesRegex(self.upgrade.Refused, 'plan changed'):
+            self.upgrade.run(plan)
+        self.assertEqual(self.calls, [])
+        self.assertFalse((w.STATE / self.upgrade.ATTEMPT).exists())
+
     def test_confirmed_plan_refuses_operator_input_drift_before_stop(self):
         plan = self.upgrade.prepare()
         self.put(self.ini, self.ini.read_bytes() + b'# operator edit\n')
