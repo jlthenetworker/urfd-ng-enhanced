@@ -74,6 +74,15 @@ CReflector::~CReflector()
 ////////////////////////////////////////////////////////////////////////////////////////
 // operation
 
+nlohmann::json CReflector::GetModuleDescriptions() const
+{
+	const auto data = g_Configure.GetDataCopy();
+	auto descriptions = nlohmann::json::object();
+	for (const char m : m_Modules)
+		descriptions[std::string(1, m)] = data.value(g_Keys.modules.descriptor[m - 'A'], std::string("Module ") + m);
+	return descriptions;
+}
+
 bool CReflector::Start(void)
 {
 	// get config stuff
@@ -282,7 +291,7 @@ void CReflector::ReloadConfig(const std::string &configPath)
 	std::cout << "Reloading configuration from " << configPath << std::endl;
 
 	// Save current config in case reload fails
-	auto savedConfig = g_Configure.GetData();
+	const auto savedConfig = g_Configure.GetDataCopy();
 
 	try
 	{
@@ -297,8 +306,8 @@ void CReflector::ReloadConfig(const std::string &configPath)
 		}
 		
         
-        if (BMRequiresRestart(
-                fresh.GetDataCopy(), savedConfig))
+        const auto &candidate = fresh.GetData();
+        if (BMRequiresRestart(candidate, savedConfig))
         {
             std::cerr
                 << "Config reload refused: unsupported "

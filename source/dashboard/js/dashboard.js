@@ -6,7 +6,7 @@
 (function () {
 'use strict';
 
-var DASHBOARD_VERSION = '3.4.0';
+var DASHBOARD_VERSION = '3.4.1';
 var REPO_URL = 'https://github.com/jcmerg/urfd-ng';
 
 var $ = function (id) { return document.getElementById(id); };
@@ -154,6 +154,11 @@ var handlers = {
         S.peers = p.peers || [];
         S.lastHeard = (p.last_heard || []).map(station);
         setOnAirFromChannels(p.open_channels);
+        // Display names can change without reconnecting or altering membership.
+        var descriptions = p.module_descriptions || {};
+        Object.keys(S.modules).forEach(function (m) {
+            if (typeof descriptions[m] === 'string') S.modules[m].description = descriptions[m];
+        });
         // transcoding follows tcd while urfd runs
         if (typeof p.transcoded === 'string') Object.keys(S.modules).forEach(function (m) { S.modules[m].transcoded = p.transcoded.indexOf(m) >= 0; });
     },

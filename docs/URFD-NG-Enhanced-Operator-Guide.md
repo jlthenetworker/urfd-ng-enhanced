@@ -215,21 +215,29 @@ If no module permits the outbound bridge, go to **Reflector configuration → Re
 
 ## 6. Apply configuration changes
 
-**Start with Admin → Reflector configuration → Refresh saved settings.** These values are from disk; the live module/protocol status must be checked separately. Read-only data and secrets cannot be edited through this panel.
+**Start with Admin → Reflector configuration → Refresh saved settings.** Edit the settings you need and click **Save changes**. The dashboard validates the edit for you. Read-only data and secrets cannot be edited here.
 
 | Kind of change | What the panel can do |
 | --- | --- |
-| Protocol permissions of an **existing** module (`ProtocolsA` etc.) or `[MMDVM] DynamicTimeout` | **Validate** → **Save & Apply live**. This timeout is in minutes for an incoming MMDVM hotspot's dynamic module (default 5; 0 means no expiry), not the seconds field for a temporary outbound TG. |
-| Module membership (`Modules`) or the M17 listening port | **Validate** → **Stage draft** → **Review / activate draft** only with host authorization. Expect a restart. |
-| Other restart-class fields | **Validate** and **Stage draft** can prepare a proposal. The supervisor does **not** activate these fields. Review and apply supported changes manually with the host procedure in section 7. |
+| Display names, protocol permissions of an **existing** module, or `[MMDVM] DynamicTimeout` | **Save changes** saves and applies these without restarting. Module names do not change module letters or routing. The MMDVM timeout is in minutes for incoming hotspots (0 means no expiry). |
+| Module membership (`Modules`) or the M17 listening port | **Save changes** saves a draft, not a live change. Use **Advanced → Review / activate draft** only with host authorization. Expect a restart. |
+| Other restart-class fields | **Save changes** can save a draft, but the supervisor does **not** activate these fields. Review and apply supported changes manually with the host procedure in section 7. |
 | Read-only or unshown fields | Use the correct host-side file and documented feature. The browser does not expose passwords or unrestricted INI editing. |
 
-The restart-class settings include identity and contact/description fields; module descriptions; protocol enable flags and applicable ports; calling-home and IPv4/IPv6 binds; transcoder port/bind/modules; echo controls; M17 base callsign; MMDVM authentication; YSF auto-link, DG-ID, default frequencies and registration display; P25/NXDN auto-link and ID; USRP and SVX settings; outbound connector enable flags; and lookup mode/refresh interval. Being able to stage a field does **not** mean the native health checks cover that deployment or that the browser can activate the change.
+The restart-class settings include identity and contact/description fields under `[Names]`; protocol enable flags and applicable ports; calling-home and IPv4/IPv6 binds; transcoder port/bind/modules; echo controls; M17 base callsign; MMDVM authentication; YSF auto-link, DG-ID, default frequencies and registration display; P25/NXDN auto-link and ID; USRP and SVX settings; outbound connector enable flags; and lookup mode/refresh interval. Save live and restart-only edits separately. **Advanced** also contains manual validation, drafts, backups and activation status.
+
+### Rename a module
+
+1. Under **Modules**, edit the display name for the existing letter (the `DescriptionA`, `DescriptionB`, etc. fields). Leave the module letters and protocol choices alone.
+2. Click **Save changes** and wait for confirmation that the name is running. Open **Modules** to see the new name; an already-open Modules page picks it up on its next status refresh.
+3. If a name-only draft already exists and still matches the saved configuration, use **Load draft**, review the values, then click **Save changes**. A draft with restart-only changes is not applied with a name edit.
+
+The native updater refuses to run while a draft exists. If you staged names before updating, write down the module letters and proposed names, discard the draft in the old dashboard, then update. Re-enter the names and use **Save changes** in the new dashboard. Do not move the draft file or bypass the updater check.
 
 ### Change which protocols may use a module
 
 1. Under **Modules**, find the module and use its protocol controls to change the allowed list. The listener must also be globally enabled: allowing `YSF` on A will not start a disabled YSF listener. Restrict new permissions to the protocols you intend to test.
-2. Click **Validate**, review the candidate, then **Save & Apply live**. Do not include a membership or listener edit in the same live action. The reload can interrupt affected traffic.
+2. Click **Save changes** and confirm the live reload. Do not include a membership or listener edit in the same live action. The reload can interrupt affected traffic.
 3. Verify running permissions, and test that a permitted path works and a removed path is denied. If the browser reports stale state or that saved and running settings differ, refresh and reconcile; don't keep clicking Apply.
 
 ### Add or remove modules, or change the M17 port
@@ -243,7 +251,7 @@ The restart-class settings include identity and contact/description fields; modu
    This authorizes supported changes; it does not restart the reflector. Do not create marker files by hand.
 
 2. Refresh saved settings. Select or deselect module letters, or edit only the M17 port. Keep at least one module. New membership added by this editor defaults to **M17-only** permissions; change existing module permissions separately after activation. Before removal, move or remove dependent maps, default modules, and TCD assignments. For a port change, reserve the new port and plan firewall and client updates.
-3. **Validate** → **Stage draft**. **Load saved draft** reloads the proposal; **Discard draft** removes the proposal, not the active INI. A normal reload or restart will **not** apply a staged draft. Select **Review / activate draft**, read the exact diff and confirm with **`RESTART`**. The confirmation only queues the work. Expect active users and the browser session to disconnect.
+3. Click **Save changes** to validate and stage a draft. A normal reload or restart will **not** apply a draft. In **Advanced**, select **Review / activate draft**, read the exact diff and confirm only when ready to restart. The confirmation only queues the work. Expect active users and the browser session to disconnect.
 4. Reconnect, sign in, check **Activation status**, refresh saved settings and verify the actual module or listener and service health. A failed or rejected activation may retain its draft. Resolve the reported cause before retrying, and do not edit the INI while the transaction or recovery is pending. For an unsupported edit, do not try to force activation by mixing it with an allowed one.
 5. When done, with no pending transaction, disable authorization with `sudo python3 installer/activation_control.py disable --apply` and type **`DISABLE ACTIVATION`**. Discard an unwanted draft before software update or uninstall. **Backup history** lists private backups and offers a redacted preview; it is not a one-click restore or a substitute for offline backups.
 

@@ -117,6 +117,7 @@ This includes the current dynamic state of the reflector:
 - `current_time`: Unix timestamp at the moment the snapshot was built
 - `uptime_seconds`: elapsed time since start
 - `transcoded`: the modules transcoded right now, e.g. `"AD"` (with `[Transcoder] Modules = auto` they follow tcd)
+- `module_descriptions`: current display names keyed by module letter, e.g. `{"A":"Local chat"}`. They can change without restarting. Older servers omit this field; keep the names from `initial_connect` in that case.
 - `links`: the nodes linked to the reflector, as `client_added` has them: not the pseudo clients of the connectors and bridges (MMDVMClient, OpenBridge, SvxReflector, DCS/DExtra/DPlus/YSF clients, USRP; those are in the module's `mappings`) and not the clients of interlinked peers (those are in `peers`); `client_added` and `client_removed` cover the same nodes
 - `last_heard`: recent heard stations, newest first, as `user_heard` has them
 - `open_channels`: active streams currently transmitting on a module, with the operator's `name`

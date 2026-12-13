@@ -60,6 +60,9 @@ jobs:
           sudo sh -c 'sha256sum /usr/local/etc/urfd-ng/urfd.ini > /root/urf-review-ini.sha'
           printf 'UPDATE REVIEW VM\n' | sudo ./update.sh --apply
           sudo sha256sum -c /root/urf-review-ini.sha
+      - name: Loopback live module names
+        run: |
+          sudo unshare --net sh -ec 'ip link set lo up; python3 tests/module_names_smoke.py /usr/local/bin/urfd-ng'
       - name: Native failed-update recovery acceptance
         run: |
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 tests/native_maintenance_recovery.py

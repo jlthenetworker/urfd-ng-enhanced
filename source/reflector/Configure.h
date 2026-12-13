@@ -63,7 +63,7 @@ public:
 	const nlohmann::json &GetData() { return data; }
 	nlohmann::json GetDataCopy() const { std::shared_lock<std::shared_mutex> lock(m_Lock); return data; }
 	const std::string &GetPath() const { return inipath; }	// the ini last read
-	void SetData(const nlohmann::json &d) { std::unique_lock<std::shared_mutex> lock(m_Lock); data = d; }
+	void SetData(nlohmann::json d) { std::unique_lock<std::shared_mutex> lock(m_Lock); data.swap(d); }
 
 	// for the plugins (Plugin.h): ReadData hands them the sections it does not
 	// know at its end; true on an error. Not set in inicheck and dbutil.
