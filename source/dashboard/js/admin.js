@@ -62,6 +62,7 @@ function showLogin() {
     cancelBMEdit();
     cfgReset();
     resetUrfPeers();
+    resetSoftwareUpdate();
     stopRefresh();
     display('admin-content', false);
     display('admin-login', true);
@@ -84,6 +85,9 @@ function showAdmin() {
     urfPeerView = { active: true, enabled: false, modules: urfPeerView ? urfPeerView.modules : '', request: 0 };
     syncUrfPeerFields();
     refreshUrfPeerList();
+    softwareUpdateView = { serial: 0 };
+    q('software-update-status').textContent = 'Checking software update status…';
+    refreshSoftwareUpdate();
     refreshSvxsUserList();
     refreshMmdvmUserList();
     refreshAccessLists();
@@ -108,6 +112,7 @@ function showAdmin() {
         refreshDcsMapList();
         refreshYsfMapList();
         refreshUrfPeerList();
+        refreshSoftwareUpdate();
         refreshSvxsUserList();
         refreshMmdvmUserList();
         refreshMmdvmPeerList();
@@ -157,6 +162,7 @@ function doLogout() {
     cancelBMEdit();
     stopRefresh();
     resetUrfPeers();
+    resetSoftwareUpdate();
     URF.request('logout').then(function () {
         setToken('');
         showLogin();
@@ -1504,6 +1510,115 @@ function restartURFService() {
     });
 }
 
+// The host worker verifies and installs updates. Admin only displays its latest
+// report and optionally queues the exact revision and approval the operator confirmed.
+var softwareUpdateView = null, softwareUpdateWriting = false;
+
+function resetSoftwareUpdate(message) {
+    softwareUpdateView = null;
+    if (!q('software-update-status')) return;
+    q('software-update-status').textContent = message || 'Sign in to check software update status.';
+    q('software-update-result').textContent = '';
+    syncSoftwareUpdate();
+}
+
+function syncSoftwareUpdate() {
+    var view = softwareUpdateView;
+    q('software-update-refresh').disabled = !view || softwareUpdateWriting;
+    q('software-update-request').disabled = !view || !view.offer || view.reading || softwareUpdateWriting;
+}
+
+function updateSha(value) {
+    return typeof value === 'string' && value.length === 40 && !/[^0-9a-f]/.test(value);
+}
+
+function renderSoftwareUpdate(view, reply) {
+    var message = 'Software updates are unavailable. The host must opt in and report a recent update check.';
+    var phases = {
+        idle: 'No approved update is available.',
+        available: 'Approved update available.',
+        applying: 'The host is applying the update.',
+        interrupted: 'The update was interrupted or progress could not be verified. Inspect the host before reconciling.',
+        updated: 'Update installed.',
+        blocked: 'The host blocked the update.',
+        failed: 'The host did not complete the update.'
+    };
+    view.offer = null;
+    if (reply && reply.status === 'ok' && reply.format === 1 &&
+        ['ready', 'busy', 'read_only'].includes(reply.availability) &&
+        ['manual', 'automatic'].includes(reply.mode) && typeof reply.phase === 'string' &&
+        Object.prototype.hasOwnProperty.call(phases, reply.phase) &&
+        updateSha(reply.installed) && (reply.candidate === '' || updateSha(reply.candidate)) &&
+        (reply.approval === '' || updateSha(reply.approval)) &&
+        (reply.candidate === '') === (reply.approval === '') &&
+        (reply.phase !== 'available' || (reply.candidate && reply.candidate !== reply.installed)) &&
+        Number.isSafeInteger(reply.checked_at) && reply.checked_at > 0) {
+        message = reply.phase === 'available' && reply.availability === 'busy'
+            ? 'An update request is pending or the host is busy.' : phases[reply.phase];
+        message += ' Installed revision: ' + reply.installed.slice(0, 12) + '.';
+        if (reply.candidate && reply.candidate !== reply.installed) message += ' Approved revision: ' + reply.candidate.slice(0, 12) + '.';
+        if (reply.phase === 'available') message += ' Signed approval: ' + reply.approval.slice(0, 12) + '.';
+        if (view.queued && (reply.candidate !== view.queued.candidate || reply.approval !== view.queued.approval ||
+            (reply.phase !== 'applying' && (reply.phase !== 'available' || reply.availability !== 'busy')))) {
+            view.queued = null;
+            q('software-update-result').textContent = '';
+        }
+        if (reply.mode === 'automatic') message += ' Automatic updates are managed by the host.';
+        else if (reply.phase === 'available' && reply.availability !== 'busy') {
+            if (reply.availability === 'ready') view.offer = { candidate: reply.candidate, approval: reply.approval };
+            else message += ' Update requests are unavailable from Admin (read-only).';
+        }
+    }
+    q('software-update-status').textContent = message;
+    syncSoftwareUpdate();
+}
+
+async function refreshSoftwareUpdate(force) {
+    var view = softwareUpdateView;
+    if (!view || softwareUpdateWriting || (view.reading && !force)) return;
+    var serial = ++view.serial, reply;
+    view.reading = true;
+    syncSoftwareUpdate();
+    try { reply = await URF.request('software_update_status', {}); } catch (e) { reply = null; }
+    if (view !== softwareUpdateView || serial !== view.serial) return;
+    view.reading = false;
+    if (reply && authLost(reply)) { setToken(''); showLogin(); return; }
+    renderSoftwareUpdate(view, reply);
+}
+
+async function requestSoftwareUpdate() {
+    var view = softwareUpdateView;
+    if (!view || !view.offer || view.reading || softwareUpdateWriting) return;
+    var offer = view.offer;
+    if (!window.confirm('Queue approved update ' + offer.candidate + '?\n' +
+        'Signed approval: ' + offer.approval + '\n\n' +
+        'The update will restart the reflector and disconnect active users. The dashboard may go offline; ' +
+        'reload this page after the restart and check the installed revision.')) return;
+
+    softwareUpdateWriting = true;
+    view.offer = null;
+    syncSoftwareUpdate();
+    q('software-update-result').textContent = 'Queueing update request…';
+    var reply;
+    try { reply = await URF.request('software_update_request', { candidate: offer.candidate, approval: offer.approval, confirmation: 'UPDATE' }); }
+    catch (e) { reply = null; }
+    softwareUpdateWriting = false;
+    if (view !== softwareUpdateView) {
+        if (softwareUpdateView) syncSoftwareUpdate();
+        return;
+    }
+    if (reply && authLost(reply)) { setToken(''); showLogin(); return; }
+    if (reply && reply.status === 'ok' && reply.queued === true) {
+        view.queued = offer;
+        q('software-update-result').textContent = 'Update request queued. This does not confirm installation. Check the status and installed revision after the restart.';
+    } else {
+        q('software-update-result').textContent = reply && reply.code === 'update_candidate_changed'
+            ? 'The approved revision or signed approval changed. Check the new status before confirming another request.'
+            : 'Update request not confirmed. Check the status before trying again.';
+    }
+    refreshSoftwareUpdate(true);
+}
+
 function doBlockReset() {
     adminPost('block_reset', {}, function (resp) {
         showAlert(resp);
@@ -2459,6 +2574,14 @@ bmSettingsMarkup() +
 '            </section>' +
 '            <section class="admin-sec" id="sec-maint">' +
 '                <header><h2>Maintenance</h2></header>' +
+'                <h3>Software update</h3>' +
+'                <p role="status" id="software-update-status">Checking software update status…</p>' +
+'                <p class="hint">An update restarts the reflector and disconnects active users. Reload this page after the restart and check the installed revision.</p>' +
+'                <div class="form-row">' +
+'                    <button type="button" class="btn small" id="software-update-refresh" onclick="URFAdmin.refreshSoftwareUpdate(true)" disabled>Refresh update status</button>' +
+'                    <button type="button" class="btn danger" id="software-update-request" onclick="URFAdmin.requestSoftwareUpdate()" disabled>Update</button>' +
+'                </div>' +
+'                <p role="status" id="software-update-result"></p>' +
 "<h3>Reflector Maintenance</h3>\n<div class=\"form-row\">\n<button class=\"btn\"\nonclick=\"URFAdmin.reloadURFConfig()\">\nReload configuration\n</button>\n<button class=\"btn danger\"\nonclick=\"URFAdmin.restartURFService()\">\nRestart URFD-NG\n</button>\n</div>\n<p class=\"hint\">\nRestarting disconnects all reflector users.\n</p>\n" +
 '                <p class="hint">Empties the last heard list for every visitor. It cannot be undone.</p>' +
 '                <div><button class="btn danger" onclick="URFAdmin.doClearUsers()">Clear last heard list</button></div>' +
@@ -2494,6 +2617,8 @@ window.URFAdmin = {
     refreshBMManager: refreshBMManager,
     reloadURFConfig: reloadURFConfig,
     restartURFService: restartURFService,
+    refreshSoftwareUpdate: refreshSoftwareUpdate,
+    requestSoftwareUpdate: requestSoftwareUpdate,
 
     toggleBMBridge: toggleBMBridge,
     removeTG: removeTG, doKerchunk: doKerchunk, doReconnect: doReconnect, removeDstarMap: removeDstarMap,
@@ -2565,6 +2690,7 @@ URF.pages.admin = {
     unmount: function () {
         mountRoot = null;
         urfPeerView = null;
+        softwareUpdateView = null;
         cancelBMEdit();
         cfgReset();
         stopRefresh();
@@ -2574,6 +2700,9 @@ URF.pages.admin = {
 
 // a new connection has no login yet: the token logs it in again
 URF.onOpen.push(function () { if (mountRoot) resume(); });
-URF.onClose.push(function () { cancelBMEdit(); stopRefresh(); suspendUrfPeers(); });
+URF.onClose.push(function () {
+    cancelBMEdit(); stopRefresh(); suspendUrfPeers();
+    resetSoftwareUpdate('Disconnected. Reconnect and check update status before requesting another update.');
+});
 
 })();
