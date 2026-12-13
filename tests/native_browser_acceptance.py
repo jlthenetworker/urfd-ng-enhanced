@@ -12,6 +12,7 @@ from urf_peer_browser import check_urf_peer_editor
 from mmdvm_client_editor_smoke import run as check_mmdvm_editor_persistence
 from general_config_browser import check_general_config
 from module_names_browser import check_module_names
+from approved_update_browser import check_update
 
 ROOT=Path(__file__).resolve().parents[1]
 INI=Path('/usr/local/etc/urfd-ng/urfd.ini')
@@ -57,6 +58,7 @@ def main():
             check_urf_peer_editor(browser)
             check_general_config(browser)
             check_module_names(browser)
+            check_update(browser)
             context=browser.new_context()
             page=context.new_page()
             page.set_default_timeout(30000)

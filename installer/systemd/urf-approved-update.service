@@ -1,0 +1,15 @@
+[Unit]
+Description=Check and apply approved URFD-NG Enhanced updates
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/var/lib/urf-config-supervisor/approved-update/policy.json
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/urfd-ng/approved_updates.py run
+TimeoutStartSec=3h
+KillMode=control-group
+NoNewPrivileges=yes
