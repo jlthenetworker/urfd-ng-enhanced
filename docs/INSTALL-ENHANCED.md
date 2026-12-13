@@ -20,6 +20,12 @@ Answer callsign as `URF` plus three letters/digits, modules as literal letters (
 
 To access the private dashboard: `ssh -N -L 8080:127.0.0.1:8080 USER@SERVER`, then open `http://127.0.0.1:8080/?show=admin`. Sign in as `admin` with the password you chose. Installs with piped input still generate a random password without an extra prompt. The password is stored in the root-private `/usr/local/etc/urfd-ng/urfd.ini`; never post it or copy it into logs.
 
+### What's included on a fresh install
+
+Run `./setup.sh` from a current Enhanced checkout on a fresh VM. It builds the reflector from that checkout and installs the matching dashboard in one pass; there is no second update to run afterward. Admin includes outbound MMDVM client editing, native **URF Peer Links**, and the reflector configuration **Save changes** workflow, including live names for existing modules.
+
+Those tools are included in every install mode. That does not enable or provision external connections: outbound MMDVM stays disabled until configured, and URF peering still needs URF enabled on the relevant modules and a reciprocal peer setup. An older checkout installs its own version, not the latest GitHub commit. The wizard is for fresh installations and will not overwrite an existing reflector.
+
 ## Optional exposure
 
 For HTTPS, point a DNS A record at the host, allow TCP 80 and 443, and choose a menu option that includes **Public HTTPS dashboard** (or pass `--install --https` in a script). After you confirm installation, setup uses the system's configured APT repositories to install `certbot` if missing. It reuses the standard APT executable and refuses to install a second copy if it detects a Snap, manual, or unusable Certbot installation. Preview and non-HTTPS modes do not install it. The wizard requests hostname and certificate contact email. It provisions webroot validation, redirect, TLS, renewal hook and the private listener. Automated issuance, HTTPS redirect, renewal dry-run and a manually invoked renewal hook succeeded on the disposable beta VPS; actual scheduled renewal was not observed. Do not expose admin TCP 10101, internal WebSocket TCP 10102 or private HTTP 8080 to the internet. Keep SSH access restricted.
