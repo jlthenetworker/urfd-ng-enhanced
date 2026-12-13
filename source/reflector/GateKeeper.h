@@ -48,6 +48,8 @@ public:
 	// the admin page edits these (they lock themselves)
 	CBlackWhiteSet &GetWhiteSet(void) { return m_WhiteSet; }
 	CBlackWhiteSet &GetBlackSet(void) { return m_BlackSet; }
+	std::string ListStaticUrfPeers(std::vector<CInterlinkMap::StaticUrfPeer> &peers) { return m_InterlinkMap.ListStaticUrfPeers(peers); }
+	std::string AddStaticUrfPeer(const CInterlinkMap::StaticUrfPeer &peer) { return m_InterlinkMap.AddStaticUrfPeer(peer); }
 
 	// authorizations
 	bool MayLink(const CCallsign &, const CIp &, const EProtocol, char * = nullptr) const;

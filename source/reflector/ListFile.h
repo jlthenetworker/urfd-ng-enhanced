@@ -34,13 +34,19 @@ struct SFileStamp
 	int64_t cns = 0;
 	off_t   size = 0;
 	ino_t   ino = 0;
+	dev_t   dev = 0;
 
 	static SFileStamp Of(const std::string &path)
 	{
-		SFileStamp s;
 		struct stat st;
 		if ( path.empty() || ::stat(path.c_str(), &st) != 0 )
-			return s;
+			return {};
+		return Of(st);
+	}
+
+	static SFileStamp Of(const struct stat &st)
+	{
+		SFileStamp s;
 #ifdef __APPLE__
 		s.ns = int64_t(st.st_mtimespec.tv_sec) * 1000000000 + st.st_mtimespec.tv_nsec;
 		s.cns = int64_t(st.st_ctimespec.tv_sec) * 1000000000 + st.st_ctimespec.tv_nsec;
@@ -50,11 +56,12 @@ struct SFileStamp
 #endif
 		s.size = st.st_size;
 		s.ino = st.st_ino;
+		s.dev = st.st_dev;
 		s.valid = true;
 		return s;
 	}
 
-	bool operator!=(const SFileStamp &o) const { return valid != o.valid || ns != o.ns || cns != o.cns || size != o.size || ino != o.ino; }
+	bool operator!=(const SFileStamp &o) const { return valid != o.valid || ns != o.ns || cns != o.cns || size != o.size || ino != o.ino || dev != o.dev; }
 };
 
 // at most that many characters of a UTF-8 text, cut between two of its sequences
@@ -67,14 +74,17 @@ inline std::string CutUtf8(const std::string &s, size_t chars)
 }
 
 // a whole file read with read(2), so that a read error is told and not taken for its end
-// (as an ifstream can); false with errno set
-bool ReadWholeFile(const std::string &path, std::string &content);
+// (as an ifstream can); false with errno set. With regularStamp, read only a regular
+// file and record the stamp of the open file before reading.
+bool ReadWholeFile(const std::string &path, std::string &content, SFileStamp *regularStamp = nullptr);
 
 // a file replaced by a copy written next to it and renamed over it (owner, mode and a link
 // kept), so it is never seen half written and a failed write leaves it as it was. With
 // inPlace, where that cannot be (a file mounted on its own, a directory urfd may not write)
-// it is written in place instead. An empty string means done, else the error
-std::string ReplaceFile(const std::string &path, const std::string &content, bool inPlace);
+// it is written in place instead. With expected, require the same existing regular file,
+// verify its owner, mode and access ACL are preserved, and forbid in-place writes.
+// An empty string means done, else the error.
+std::string ReplaceFile(const std::string &path, const std::string &content, bool inPlace, const SFileStamp *expected = nullptr);
 
 // urfd.ini changed by urfd itself (users of the admin page, the CallingHome hash): one change
 // at a time in this process (hold IniFileMutex() from the read to the write), read and written

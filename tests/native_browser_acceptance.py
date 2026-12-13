@@ -8,6 +8,7 @@ import sys
 import time
 from playwright.sync_api import sync_playwright, expect
 from mmdvm_admin_browser import check_mmdvm_module_picker
+from urf_peer_browser import check_urf_peer_editor
 
 ROOT=Path(__file__).resolve().parents[1]
 INI=Path('/usr/local/etc/urfd-ng/urfd.ini')
@@ -49,6 +50,7 @@ def main():
         with sync_playwright() as p:
             browser=p.chromium.launch(headless=True,args=['--no-sandbox'])
             check_mmdvm_module_picker(browser)
+            check_urf_peer_editor(browser)
             context=browser.new_context()
             page=context.new_page()
             page.set_default_timeout(30000)

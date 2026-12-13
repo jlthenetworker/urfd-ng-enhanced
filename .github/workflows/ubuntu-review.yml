@@ -28,6 +28,13 @@ jobs:
         run: |
           cp source/config/urfd.mk source/reflector/urfd.mk
           make -C source/reflector -j1 DHT=false CRED_SQLITE=false CRED_MYSQL=false CRED_PGSQL=false urfd inicheck
+      - name: Loopback URF peer links
+        run: |
+          sudo unshare --net sh -ec '
+            ip link set lo up
+            python3 tests/urf_peer_links_smoke.py source/reflector/urfd
+            python3 tests/urf_peer_backend_review.py source/reflector/urfd
+          '
       - name: JavaScript syntax
         run: |
           node --check source/dashboard/js/admin.js
