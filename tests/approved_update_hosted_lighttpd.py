@@ -472,6 +472,41 @@ def prevent_timer_transfer(state):
         held.rename(policy)
 
 
+class UpgradeStageFailed(Exception):
+    """A fixed test diagnostic outside the launcher's RuntimeError handlers."""
+
+
+@contextmanager
+def upgrade_stage(stage, refusal):
+    """Name the failing synthetic acceptance phase without echoing payloads."""
+    categories = (
+        ('interpreter environment', 'supervisor interpreter'),
+        ('bytecode', 'supervisor bytecode'),
+        ('WebSocket', 'websocket'),
+        ('certificate', 'https certificate'),
+        ('dashboard bytes', 'static dashboard'),
+        ('loaded systemd', 'loaded service contract'),
+        ('timer unit or worker service', 'loaded updater contract'),
+        ('existing update timer or service', 'existing updater state'),
+        ('prerequisite', 'missing prerequisite'),
+        ('Unsafe directory', 'installation directory'),
+        ('healthy', 'supervisor health'),
+        ('publisher', 'publisher pin'),
+        ('private root-owned directory', 'bundle ownership'),
+        ('private recovery', 'migration recovery'),
+        ('No software was installed', 'unexpected approval'),
+        ('exact manual-mode enrollment', 'manual enrollment'),
+        ('Lighttpd', 'lighttpd routing or layout'),
+    )
+    try:
+        yield
+    except refusal as exc:
+        message = str(exc)
+        category = next((label for text, label in categories if text.casefold() in message.casefold()),
+                        'unclassified refusal')
+        raise UpgradeStageFailed(f'{stage} / {category}') from None
+
+
 def bundle_for(git, scratch, first):
     revision, approval = first
     fingerprint = h.command('/usr/bin/ssh-keygen', '-l', '-E', 'sha256', '-f', git.public).stdout.decode().split()[1]
@@ -483,8 +518,9 @@ def bundle_for(git, scratch, first):
         bundle.extractall(scratch, filter='data')
     root = scratch / 'urfd-ng-upgrade'
     entry = runpy.run_path(str(root / 'upgrade-existing.py'))
-    entry['trust_bundle'](root)
-    release = entry['parse_release'](entry['read_release_file'](root / 'upgrade-release.json', 4096))
+    with upgrade_stage('bundle extraction and descriptor', entry['UpgradeError']):
+        entry['trust_bundle'](root)
+        release = entry['parse_release'](entry['read_release_file'](root / 'upgrade-release.json', 4096))
     h.require((release.candidate, release.approval, release.fingerprint) == (revision, approval, fingerprint),
               'Archived release descriptor did not match the fixture')
     return root, entry, release
@@ -526,12 +562,21 @@ def exercise_upgrade(scratch, reflector, checker):
         web_checks = []
 
         class FixtureHost(entry['NativeHost']):
+            def preflight(self):
+                with upgrade_stage('bundle preflight', entry['UpgradeError']):
+                    return super().preflight()
+
+            def provision(self):
+                with upgrade_stage('provision trusted updater', entry['UpgradeError']):
+                    return super().provision()
+
             def verify_web(self):
                 # Use the fixture CA without changing system trust. The real
                 # probe still checks TLS identity, the Lighttpd process, the
                 # exact installed bytes and the real proxied upgrade.
                 installed = os.path.lexists(RECEIPT)
-                with patch.object(web_check, 'CA_BUNDLE', ca):
+                stage = 'routing after install' if installed else 'routing before install'
+                with upgrade_stage(stage, entry['UpgradeError']), patch.object(web_check, 'CA_BUNDLE', ca):
                     super().verify_web()
                 web_checks.append(installed)
 
@@ -568,7 +613,8 @@ def exercise_upgrade(scratch, reflector, checker):
                 since = time.time()
                 self.supervisor.lighttpd._systemctl = checked
                 try:
-                    super().migrate(plan)
+                    with upgrade_stage('supervisor migration', entry['UpgradeError']):
+                        super().migrate(plan)
                 finally:
                     self.supervisor.lighttpd._systemctl = dispatch
                 current = services()
@@ -595,6 +641,14 @@ def exercise_upgrade(scratch, reflector, checker):
                 print('[PASS] Pinned active supervisor stopped and started once in monitor-only mode; '
                       'reflector, Lighttpd and installed files preserved', flush=True)
 
+            def bootstrap(self, candidate, approval):
+                with upgrade_stage('signed installation', entry['UpgradeError']):
+                    return super().bootstrap(candidate, approval)
+
+            def enable_manual_timer(self):
+                with upgrade_stage('manual timer activation', entry['UpgradeError']):
+                    return super().enable_manual_timer()
+
             def _activate_timer(self):
                 state = api.State()
                 self.enrolled_status = json.loads(h.private_snapshot(h.CHANNEL / 'status.json')[0])
@@ -613,7 +667,8 @@ def exercise_upgrade(scratch, reflector, checker):
                           and h.private_snapshot(h.CHANNEL / 'policy.json') == policy,
                           'Timer unexpectedly changed the enrollment or published update status')
 
-        host = FixtureHost(root, release)
+        with upgrade_stage('initialize bundle', entry['UpgradeError']):
+            host = FixtureHost(root, release)
         with observe('cancelled archived upgrade', download=False):
             h.require(entry['upgrade'](host, release, lambda _: 'no', lambda _: None) is False,
                       'Cancelled bundle did not return without applying')
@@ -631,8 +686,9 @@ def exercise_upgrade(scratch, reflector, checker):
             h.require(len(answers) == 1, 'Archived upgrade requested an unexpected second confirmation')
             return 'UPDATE'
 
-        h.require(entry['upgrade'](host, release, confirm, lambda _: None) is True and len(answers) == 1,
-                  'Archived orchestration did not complete with one confirmation')
+        with upgrade_stage('confirmed upgrade orchestration', entry['UpgradeError']):
+            h.require(entry['upgrade'](host, release, confirm, lambda _: None) is True and len(answers) == 1,
+                      'Archived orchestration did not complete with one confirmation')
         h.require(web_checks == [False, True], 'Expected a real routing check before and after signed installation')
         current = services()
         h.require(host.migrated is not None and current[1:] == host.migrated[1:]
@@ -687,7 +743,7 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except h.CheckFailed as exc:
+    except (h.CheckFailed, UpgradeStageFailed) as exc:
         sys.exit(f'Hosted Lighttpd signed update acceptance: {exc}')
     except Exception as exc:
         sys.exit(f'Hosted Lighttpd signed update acceptance stopped: {type(exc).__name__} (private details omitted)')

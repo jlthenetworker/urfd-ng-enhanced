@@ -2,10 +2,12 @@
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import approved_update_hosted_lighttpd as lighttpd
@@ -48,6 +50,36 @@ class HostedLegacyUpgradeTests(unittest.TestCase):
                                 env=env, capture_output=True, text=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Explicitly opted-in GitHub-hosted Ubuntu 24.04 workflow_dispatch only', result.stderr)
+
+    def test_upgrade_refusal_identifies_stage_without_exposing_exception_details(self):
+        for message, expected in (
+                ('Unsupported legacy supervisor interpreter environment', 'supervisor interpreter'),
+                ('The reflector WebSocket upgrade did not succeed through Lighttpd at /ws.', 'websocket'),
+                ('Unsupported loaded systemd lifecycle for Lighttpd reflector', 'loaded service contract'),
+                ('Private fixture payload must not appear', 'unclassified refusal')):
+            with self.subTest(expected=expected):
+                with self.assertRaisesRegex(lighttpd.UpgradeStageFailed, '^bundle preflight / ' + expected + '$') as err:
+                    with lighttpd.upgrade_stage('bundle preflight', ValueError):
+                        raise ValueError(message)
+                self.assertNotIn(message, str(err.exception))
+
+    def test_timer_category_survives_the_launcher_error_handler(self):
+        entry = runpy.run_path(str(lighttpd.h.ROOT / 'upgrade-existing.py'))
+        error = entry['UpgradeError']
+        release = SimpleNamespace(candidate='a' * 40, approval='b' * 40, fingerprint='test')
+        offer = {'candidate': release.candidate, 'approval': release.approval}
+
+        def timer():
+            with lighttpd.upgrade_stage('manual timer activation', error):
+                raise error('The exact manual-mode enrollment or installed receipt changed.')
+
+        host = SimpleNamespace(preflight=lambda: None, verify_web=lambda: None, provision=lambda: None,
+                               offer=lambda: offer, enable_manual_timer=timer,
+                               bootstrap=lambda **expected: {**expected, 'format': 1, 'mode': 'manual',
+                                                              'phase': 'updated', 'installed': release.candidate})
+        with self.assertRaisesRegex(lighttpd.UpgradeStageFailed, '^manual timer activation / manual enrollment$'):
+            with lighttpd.upgrade_stage('confirmed upgrade orchestration', error):
+                entry['upgrade'](host, release, lambda _: 'UPDATE', lambda _: None)
 
     def test_archive_worker_refuses_nonfixture_source_and_polling_commands(self):
         with patch.object(lighttpd.h, 'command') as command:
