@@ -49,7 +49,8 @@ public:
 	CBlackWhiteSet &GetWhiteSet(void) { return m_WhiteSet; }
 	CBlackWhiteSet &GetBlackSet(void) { return m_BlackSet; }
 	std::string ListStaticUrfPeers(std::vector<CInterlinkMap::StaticUrfPeer> &peers) { return m_InterlinkMap.ListStaticUrfPeers(peers); }
-	std::string AddStaticUrfPeer(const CInterlinkMap::StaticUrfPeer &peer) { return m_InterlinkMap.AddStaticUrfPeer(peer); }
+	std::string WriteStaticUrfPeer(const std::string &callsign, const std::string &revision, const CInterlinkMap::StaticUrfPeer *replacement)
+	{ return m_InterlinkMap.WriteStaticUrfPeer(callsign, revision, replacement); }
 
 	// authorizations
 	bool MayLink(const CCallsign &, const CIp &, const EProtocol, char * = nullptr) const;

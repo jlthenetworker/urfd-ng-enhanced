@@ -239,10 +239,12 @@ std::string ReplaceFile(const std::string &path, const std::string &content, boo
 			::unlink(tmp.c_str());
 			return "cannot write " + path + ": " + err;
 		}
-		// Detect a concurrent edit/replacement (including a retargeted configured symlink)
-		// while the copy was being written. The caller serializes this daemon's writers.
+		// Re-resolve the configured path: two different names may refer to the
+		// same inode, but rename affects only the selected directory entry.
+		// These checks are not atomic with rename; independent writers must not overlap.
+		char current[PATH_MAX];
 		if ( expected && (*expected != SFileStamp::Of(path) || ! IsSameRegularFile(target, *expected) ||
-			! IsSameRegularFile(tmp, metadata.written)) )
+			! IsSameRegularFile(tmp, metadata.written) || ! ::realpath(path.c_str(), current) || target != current) )
 		{
 			::unlink(tmp.c_str());
 			return "file changed: " + path;
