@@ -89,7 +89,13 @@ jobs:
             sudo chmod go-w "$d"
           done
       - name: Install isolated loopback reflector
-        run: printf 'URF999\nABC\nM17,YSF,MMDVM\nINSTALL ON FRESH VM\n' | sudo ./setup.sh --install
+        run: |
+          # Exercise real APT bootstrap on the disposable runner, even if the
+          # runner image ships this wizard prerequisite preinstalled.
+          sudo apt-get remove -y time
+          test ! -x /usr/bin/time
+          printf 'URF999\nABC\nM17,YSF,MMDVM\nINSTALL ON FRESH VM\n' | sudo ./setup.sh --install
+          test -x /usr/bin/time
       - name: Verify fresh installer includes the Admin features
         run: |
           cmp source/dashboard/js/admin.js /usr/local/share/urfd-ng/dashboard/js/admin.js
