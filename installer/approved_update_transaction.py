@@ -3,6 +3,7 @@
 Install only from a trusted local copy. A fetched release cannot replace this
 module, set its paths, or supply Python/build instructions to the root process.
 """
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -88,6 +89,24 @@ def receipt(*, create_lock=False):
             return hashlib.sha256(manifest).hexdigest()
     except (OSError, RuntimeError, ValueError, TypeError, AttributeError, RecursionError) as exc:
         _raise_refusal(exc)
+
+
+@contextmanager
+def fresh_enrollment_lock():
+    """Hold the existing shared lock through fresh enrollment publication."""
+    def verify(expected):
+        try:
+            m.require_no_activation()
+            _verify(installed_files(), expected)
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError, RecursionError) as exc:
+            _raise_refusal(exc)
+
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(m.locked(create=False))
+        except (OSError, RuntimeError) as exc:
+            _raise_refusal(exc)
+        yield verify
 
 
 def inspect_update_recovery(revision, prior_receipt, intended_receipt, backup_basename, backup_digest):

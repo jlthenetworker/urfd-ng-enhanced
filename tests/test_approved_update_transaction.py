@@ -93,6 +93,48 @@ class TransactionTests(unittest.TestCase):
         self.systemd = self.stack.enter_context(patch.object(m.subprocess, 'check_output',
                                                              side_effect=self.fake_systemd))
 
+    def test_fresh_enrollment_refuses_replacement_manifest_and_locks_publication(self):
+        from test_fresh_approved_updates import PIN, REVISION
+
+        state = au.State(self.root / 'update', owner=0, verify_ancestors=False)
+        worker = au.Worker(state, None, au.Native(tx))
+        receipt = m.record(self.files, transaction=True)
+        self.assertEqual(receipt, self.expected)
+        self.put(w.BIN, b'replacement', self.files[w.BIN])
+        replacement = m.record(self.files, transaction=True)
+        self.assertEqual(tx.receipt(), replacement)  # Valid, but not the wizard's receipt.
+        with self.assertRaisesRegex(au.Blocked, 'no longer matches'):
+            worker.finish_fresh_enrollment(REVISION, PIN, self.fail, receipt=receipt)
+        self.assertIsNone(worker.fresh_enrollment_record())
+        self.assertIsNone(worker.policy())
+        with self.assertRaises(au.Blocked):
+            worker.finish_fresh_enrollment(REVISION, PIN, self.fail, resume=True)
+
+        self.put(w.BIN, b'old', self.files[w.BIN])
+        self.assertEqual(m.record(self.files, transaction=True), receipt)
+        with m.locked(create=False), self.assertRaisesRegex(au.Blocked, 'transaction is busy'):
+            worker.finish_fresh_enrollment(REVISION, PIN, self.fail, receipt=receipt)
+        self.assertIsNone(worker.fresh_enrollment_record())
+        state.write('fresh-enrollment.json', dict(format=1, installed=REVISION, receipt=receipt, signing_key=PIN))
+        with self.assertRaisesRegex(au.Blocked, 'Invalid fresh enrollment record'):
+            worker.finish_fresh_enrollment(REVISION, PIN, self.fail, resume=True)
+        state.remove('fresh-enrollment.json')
+        original_write = state.write
+
+        def assert_locked():
+            with self.assertRaises(BlockingIOError), m.locked(create=False):
+                self.fail('Native lock released during enrollment')
+
+        def write(name, value):
+            assert_locked()
+            original_write(name, value)
+
+        with patch.object(state, 'write', side_effect=write):
+            worker.finish_fresh_enrollment(REVISION, PIN, assert_locked, receipt=receipt)
+        self.assertEqual(worker.policy()['receipt'], receipt)
+        with m.locked(create=False):
+            pass
+
     def fake_systemd(self, args, **_):
         if args[0] == '/usr/bin/busctl':
             unit = args[5].rsplit('/', 1)[1].replace('_2d', '-').replace('_2e', '.')

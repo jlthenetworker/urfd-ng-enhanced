@@ -5,7 +5,7 @@ import argparse
 import base64
 import binascii
 from collections import deque
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass
 import fcntl
 import hashlib
@@ -733,8 +733,9 @@ class State:
         return True
 
     @contextmanager
-    def lock(self, name, *, nonblocking=False):
-        fd = os.open(self.path / name, os.O_RDWR | os.O_CREAT | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
+    def lock(self, name, *, nonblocking=False, create=True):
+        access = os.O_RDWR | os.O_CREAT if create else os.O_RDONLY
+        fd = os.open(self.path / name, access | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
         try:
             private_file(fd, self.owner)
             try:
@@ -805,6 +806,91 @@ class Worker:
     def require_no_bootstrap(self):
         if self.state.read('bootstrap.json')[1] is not None:
             raise Blocked('Unresolved Lighttpd bootstrap; inspect the host before any update')
+        if self.state.read('fresh-enrollment.json')[1] is not None:
+            raise Blocked('Incomplete fresh updater enrollment; use setup.sh --resume-approved-update')
+
+    def enrollment_status(self):
+        """Read local records only; no network, receipt lock creation or status publication."""
+        if not self.state.open():
+            return {'policy': 'absent', 'status': 'absent', 'fresh_recovery_record': False}
+        with ExitStack() as locks:
+            missing_lock = False
+            for name in ('worker.lock', 'request.lock'):
+                try:
+                    locks.enter_context(self.state.lock(name, nonblocking=True, create=False))
+                except FileNotFoundError:
+                    missing_lock = True
+            policy = self.policy()
+            status = self.previous_status()
+            fresh = self.fresh_enrollment_record()
+            if missing_lock and (policy or status or fresh):
+                raise Blocked('Enrollment records exist but a state lock is missing; inspect the host or retry if setup is running')
+            result = {'policy': 'absent' if policy is None else 'present',
+                      'status': 'absent' if status is None else 'present',
+                      'fresh_recovery_record': fresh is not None}
+            if policy:
+                result.update(installed=policy['installed'], mode=policy['mode'], layout=policy['layout'])
+            if status:
+                result['status_matches_policy'] = bool(policy and all(
+                    policy[key] == status[key] for key in ('installed', 'mode')))
+            if fresh:
+                result['fresh_revision'] = fresh['installed']
+            return result
+
+    def fresh_enrollment_record(self):
+        record, stamp = self.state.read('fresh-enrollment.json')
+        if stamp is None:
+            return None
+        if (not isinstance(record, dict) or record.keys() != {'format', 'installed', 'receipt', 'signing_key'}
+                or type(record['format']) is not int or record['format'] != 2
+                or not valid_sha(record['installed']) or not valid_receipt(record['receipt'])
+                or not isinstance(record['signing_key'], str) or not record['signing_key'].isascii()
+                or key_pin(record['signing_key'].encode('ascii')) != record['signing_key']):
+            raise Blocked('Invalid fresh enrollment record; operator inspection required')
+        return record
+
+    def finish_fresh_enrollment(self, installed, signing_key, provision, *, receipt=None, resume=False):
+        """Finish only this fresh installation's provisioning and manual enrollment."""
+        if not valid_sha(installed) or key_pin(signing_key.encode('ascii')) != signing_key:
+            raise Blocked('Invalid fresh enrollment revision or publisher key')
+        if (resume and receipt is not None) or (not resume and not valid_receipt(receipt)):
+            raise Blocked('Fresh enrollment requires the receipt produced by this wizard run')
+        if not self.state.open(create=not resume):
+            raise Blocked('No fresh updater enrollment to resume')
+        with self.state.lock('worker.lock', nonblocking=True, create=not resume), \
+                self.state.lock('request.lock', nonblocking=True, create=not resume):
+            recorded = self.fresh_enrollment_record()
+            if (resume != (recorded is not None) or self.state.read('bootstrap.json')[1] is not None
+                    or self.attempt() or self.approval_floor() or self.state.read('request.json')[1] is not None):
+                raise Blocked('No matching fresh enrollment to continue, or other update state needs inspection')
+            policy = self.policy()
+            status = self.previous_status()
+            if not resume and (policy or status):
+                raise Blocked('Existing updater policy or status; refusing fresh enrollment')
+            # Resume can only use provenance durably captured from a successful
+            # exact comparison with the wizard's in-memory receipt.
+            receipt = recorded['receipt'] if recorded else receipt
+            record = {'format': 2, 'installed': installed, 'receipt': receipt, 'signing_key': signing_key}
+            expected = {**record, 'format': 1, 'layout': MANAGED, 'mode': 'manual'}
+            if ((recorded and recorded != record) or (policy is not None and policy != expected)
+                    or (policy and not status)
+                    or (status and (status['installed'], status['mode'], status['phase'], status['candidate'],
+                                    status['approval']) != (installed, 'manual', 'idle', '', ''))):
+                raise Blocked('Fresh enrollment revision, publisher, or state differs; refusing to overwrite it')
+            with self.native.fresh_enrollment_lock() as verify:
+                verify(receipt)
+                if not resume:
+                    self.state.write('fresh-enrollment.json', record)
+                provision()
+                verify(receipt)
+                if status is None:
+                    self.publish(expected, 'idle')
+                if policy is None:
+                    self.state.write('policy.json', expected)
+                if self.policy() != expected:
+                    raise Blocked('Could not verify fresh enrollment policy')
+                self.require_consistent_status(expected, self.previous_status())
+                self.state.remove('fresh-enrollment.json')
 
     @staticmethod
     def valid_bootstrap_backup(name, digest):
@@ -1278,6 +1364,22 @@ class Native:
             return self.transaction.receipt(create_lock=create_lock)
         except self.transaction.Refused as exc:
             raise Blocked(str(exc)) from None
+
+    @contextmanager
+    def fresh_enrollment_lock(self):
+        with ExitStack() as stack:
+            try:
+                verify = stack.enter_context(self.transaction.fresh_enrollment_lock())
+            except self.transaction.Refused as exc:
+                raise Blocked(str(exc)) from None
+
+            def checked(expected):
+                try:
+                    verify(expected)
+                except self.transaction.Refused as exc:
+                    raise Blocked(str(exc)) from None
+
+            yield checked
 
     def receipt_for_revision(self, revision, *, create_lock=False):
         try:

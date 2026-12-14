@@ -86,6 +86,76 @@ class ProvisionTests(unittest.TestCase):
         self.account_command.assert_not_called()
         self.assertFalse(self.helper.parent.exists())
 
+    def test_partial_provision_retry_only_creates_missing_files(self):
+        install = self.upgrade._install
+
+        def interrupt(path, data):
+            if path == self.unit:
+                raise OSError('interrupted before installing timer')
+            install(path, data)
+
+        with patch.object(self.upgrade, '_install', side_effect=interrupt), self.assertRaises(self.upgrade.Refused):
+            self.upgrade.provision(self.source)
+        helper = self.helper.stat()
+        self.assertFalse(self.unit.exists())
+        with patch.object(self.upgrade, '_install', wraps=install) as resumed:
+            self.upgrade.provision(self.source)
+        resumed.assert_called_once()
+        self.assertEqual(resumed.call_args.args[0], self.unit)
+        self.assertEqual(self.helper.stat().st_ino, helper.st_ino)
+        self.assertEqual(self.account_command.call_count, 2)
+
+    def test_abrupt_exit_on_either_side_of_publication_can_resume(self):
+        self.add_identity('urf-update-git')
+        self.add_identity('urf-update-build')
+        self.helper.parent.mkdir(mode=0o755)
+        real_link = os.link
+        for published in (False, True):
+            with self.subTest(published=published):
+                self.helper.unlink(missing_ok=True)
+
+                def interrupted(*args, **kwargs):
+                    if published:
+                        real_link(*args, **kwargs)
+                    os._exit(29)
+
+                child = os.fork()
+                if child == 0:
+                    try:
+                        with patch.object(os, 'link', side_effect=interrupted):
+                            self.upgrade.provision(self.source)
+                    except BaseException:
+                        import traceback
+                        traceback.print_exc()
+                    finally:
+                        os._exit(30)
+                _, status = os.waitpid(child, 0)
+                self.assertEqual(os.waitstatus_to_exitcode(status), 29)
+                self.assertEqual(list(self.helper.parent.iterdir()), [self.helper] if published else [])
+                stamp = self.helper.stat() if published else None
+                self.upgrade.preflight(self.source)
+                self.upgrade.provision(self.source)
+                self.assertEqual(self.helper.stat().st_nlink, 1)
+                if stamp:
+                    self.assertTrue(os.path.samestat(stamp, self.helper.stat()))
+                # Reset the other destinations so the next attempt starts at the first helper.
+                for path in (*self.helper.parent.iterdir(), *self.unit.parent.iterdir()):
+                    if path != self.helper:
+                        path.unlink()
+
+    def test_resume_refuses_ambiguous_staging_entries_and_hard_links(self):
+        self.upgrade.provision(self.source)
+        extra = self.helper.parent / '.updater-unknown'
+        os.link(self.helper, extra)
+        with self.assertRaisesRegex(self.upgrade.Refused, 'Unexpected entry'):
+            self.upgrade.provision(self.source)
+        self.assertTrue(os.path.samestat(extra.stat(), self.helper.stat()))
+        alias = self.host / 'extra-link'
+        extra.rename(alias)
+        with self.assertRaisesRegex(self.upgrade.Refused, 'Unsafe updater file'):
+            self.upgrade.provision(self.source)
+        self.assertEqual(self.helper.stat().st_nlink, 2)
+
     def test_mismatched_existing_unit_is_not_replaced(self):
         self.unit.write_bytes(b'local unit')
         self.unit.chmod(0o644)
