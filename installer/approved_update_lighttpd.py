@@ -314,9 +314,12 @@ def _reflector_unit(expected=None):
         if not re.fullmatch(start + ' ; ' + flags + metadata, props[key]):
             raise Refused('Loaded systemd ExecStart differs from the native Lighttpd command')
     # Ignore the live ExecStart result fields, not the loaded start contract.
+    # systemd may reorder dependency lists after daemon-reload. Keep their
+    # exact membership and continue comparing every scalar and the fragment.
     contract = (
         tuple(props[key] for key in ('FragmentPath', 'Restart', *REFLECTOR_DEFAULT_PROPERTIES,
-                                     *REFLECTOR_EMPTY_PROPERTIES, *unit_sets)),
+                                     *REFLECTOR_EMPTY_PROPERTIES)),
+        tuple(frozenset(props[key].split()) for key in unit_sets),
         _reflector_fragment(Path(props['FragmentPath']), command),
     )
     if expected is not None and contract != expected:

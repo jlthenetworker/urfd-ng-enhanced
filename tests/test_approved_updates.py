@@ -528,6 +528,20 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNone(self.worker.attempt())
         self.assertFalse((self.path / 'request.json').exists())
 
+    def test_lighttpd_release_offer_verifies_approval_without_touching_native_software(self):
+        from types import SimpleNamespace
+        approval = self.git('rev-parse', 'urf-update-1')
+        offers = []
+        self.worker = self.au.Worker(self.state, self.source, self,
+                                     lighttpd=SimpleNamespace(ready=lambda candidate: offers.append(candidate.sha)))
+        self.assertEqual(self.worker.bootstrap_lighttpd(self.base, self.pin, offer_only=True),
+                         {'candidate': self.tip, 'approval': approval})
+        self.assertEqual(offers, [self.tip])
+        self.assertIsNone(self.worker.policy())
+        self.assertFalse((self.path / 'bootstrap.json').exists())
+        with self.assertRaises(self.au.Blocked):
+            self.worker.bootstrap_lighttpd(self.base, self.pin, self.tip, approval, offer_only=True)
+
     def test_lighttpd_bootstrap_rejects_wrong_approval_and_enrolls_exact_install(self):
         import types
         calls = []
@@ -557,6 +571,23 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNone(self.state.read('bootstrap.json')[0])
         with self.assertRaisesRegex(self.au.Blocked, 'layout'):
             self.worker.configure(self.tip, self.pin, 'manual')
+
+    def test_lighttpd_release_offer_also_verifies_the_signed_source_inventory(self):
+        from types import SimpleNamespace
+        self.git('tag', '-s', '-f', '-m', 'Source-SHA256: ' + '0' * 64, 'urf-update-1')
+        self.worker = self.au.Worker(self.state, self.source, self, lighttpd=SimpleNamespace())
+        with self.assertRaisesRegex(self.au.Blocked, 'Source-SHA256'):
+            self.worker.bootstrap_lighttpd(self.base, self.pin, offer_only=True)
+        self.assertIsNone(self.worker.policy())
+        self.assertFalse((self.path / 'bootstrap.json').exists())
+
+    def test_lighttpd_release_offer_refuses_incompatible_signed_candidate_before_migration(self):
+        import approved_update_lighttpd as lighttpd
+
+        self.worker = self.au.Worker(self.state, self.source, self, lighttpd=self.au.Native(lighttpd))
+        with self.assertRaisesRegex(self.au.Blocked, 'unsupported Lighttpd layout'):
+            self.worker.bootstrap_lighttpd(self.base, self.pin, offer_only=True)
+        self.assertIsNone(self.worker.policy())
 
     def test_inconclusive_lighttpd_bootstrap_blocks_configure_and_retry(self):
         import types
