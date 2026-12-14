@@ -133,20 +133,17 @@ Test **one protocol at a time**, on a module that permits it. Use a client on th
 
 **For a public reflector, users do not need individual hotspot accounts.** Select `MMDVM` during installation and allow it on every module you want DMR users to reach. Fresh installs with MMDVM do not require hotspot passwords by default. When asked for a startup module, press Enter to use the first module you entered (`ZA` defaults to Z), choose another enabled module, or type `none` to start unlinked. The initial link uses TS2, usually TG9. If TG9 is already mapped to another module, the reflector tries the module's own talkgroup or its XLX module number; if neither routes back to the intended module, the hotspot starts unlinked. Hotspot operators can still change modules themselves.
 
-The installer creates an empty DMR ID file. Configure a shared directory as a **one-time** setup using the [host-side procedure](#7-configure-features-outside-the-portal). A DMR ID lookup identifies what callsign to display; it does not verify who is operating the hotspot. Edit the existing sections; do not replace the whole INI. This example keeps hotspot passwords off and configures directory lookup:
+Fresh installs with MMDVM or DMRPlus configure the reflector to fetch the RadioID directory automatically. The installer creates an initially empty `dmrid.dat` for local entries; the reflector saves the downloaded directory as `dmrid.dat.cache`. Existing INIs are not changed by updates. To enable the same directory lookup on an existing install, use the [host-side procedure](#7-configure-features-outside-the-portal) to edit its `[DMR ID DB]` section without replacing the whole INI:
 
 ```ini
-[MMDVM]
-RequireAuth = false
-
 [DMR ID DB]
-Mode = http
+Mode = both
 URL = https://radioid.net/static/user.csv
-RefreshMin = 180
+RefreshMin = 1440
 FilePath = /usr/local/etc/urfd-ng/dmrid.dat
 ```
 
-1. **Load a shared DMR ID directory, not a list of local accounts.** The example downloads a directory and refreshes it every three hours. After restarting, check the reflector journal for a successful load and a nonzero database size before accepting connections. If your server cannot fetch a directory, use `Mode = file` with a current bulk ID file in `id;callsign;name` format (name optional). A hotspot still needs an ID the reflector can resolve to a callsign. An ID match is not proof of identity; public mode does not verify the hotspot password. The web Admin login, access lists and outbound bridge credentials are separate and are not disabled by this setting.
+1. **Check that the shared DMR ID directory loaded.** The reflector downloads it at startup and refreshes it daily. Check the reflector journal for a successful load and a nonzero database size before accepting connections. If your server cannot fetch a directory, use `Mode = file` with a current bulk ID file in `id;callsign;name` format (name optional). A hotspot still needs an ID the reflector can resolve to a callsign. An ID match is not proof of identity; public mode does not verify the hotspot password. The web Admin login, access lists and outbound bridge credentials are separate and are not disabled by this setting.
 2. **Give operators the radio endpoint and module selection instructions.** Point the hotspot at the reflector's hostname or IP and MMDVM UDP port (default 62030), using its own registered DMR ID. No reflector account or reflector-issued password is needed. With an XLX-style hotspot profile, select the module in the client: the standard private link commands are `4001` for A through `4026` for Z, with voice on TG9 on the hotspot side of the reflector link. The hotspot may translate TG9 to a different radio-side TG. Alternatively, publish shared group TG/slot mappings, for example `TG123 = A,TS2` in `[MMDVM]`. These mappings apply to everyone; don't create one per user. An explicit mapping can override a legacy module number, so keep the documented selection and the saved map in sync.
 3. **Verify with a hotspot not listed under MMDVM users.** Check that it appears in **MMDVM nodes**, can select the intended modules, and can pass two-way DMR audio. The hotspot always connects as DMR; a module can also carry other enabled protocols, but cross-codec audio requires suitable TCD coverage. A disabled protocol or a module closed to DMR remains unavailable to the hotspot.
 
