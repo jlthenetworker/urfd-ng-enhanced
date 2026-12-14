@@ -12,17 +12,22 @@ INSTALLED = '1' * 40
 CHECKED_AT = 1_800_000_000
 
 
-def load_admin(page):
-    page.route('**/*', lambda route: route.fulfill(
-        status=200, content_type='text/html', body='<main id="fixture"></main>'
-    ) if route.request.url == ORIGIN else route.abort())
-    page.goto(ORIGIN)
-    page.clock.install(time=CHECKED_AT * 1000)
-    page.clock.pause_at(CHECKED_AT * 1000 + 60_000)
+def load_admin(page, reload=False):
+    if reload:
+        page.reload()
+    else:
+        page.route('**/*', lambda route: route.fulfill(
+            status=200, content_type='text/html', body='<main id="fixture"></main>'
+        ) if route.request.url == ORIGIN else route.abort())
+        page.goto(ORIGIN)
+        page.clock.install(time=CHECKED_AT * 1000)
+        page.clock.pause_at(CHECKED_AT * 1000 + 60_000)
     page.add_style_tag(path=ROOT / 'source/dashboard/css/dashboard.css')
     page.evaluate('''() => {
         const f = window.fixture = {
-            reads: [], writes: [], commands: [],
+            reads: [], writes: [], commands: [], restart: false,
+            disconnect() { URF.state.connected = false; URF.onClose.forEach(fn => fn()); },
+            reconnect() { URF.state.connected = true; URF.onOpen.forEach(fn => fn()); },
             mount() {
                 const old = document.getElementById('fixture'), fresh = old.cloneNode(false);
                 old.replaceWith(fresh);
@@ -36,7 +41,8 @@ def load_admin(page):
             state: {connected: true}, pages: {}, onOpen: [], onClose: [],
             request(cmd, data) {
                 f.commands.push(cmd);
-                if (cmd === 'auth') return Promise.resolve({status: 'ok', token: 'synthetic-session'});
+                if (cmd === 'auth') return Promise.resolve(f.restart && data.token
+                    ? {status: 'error', code: 'auth'} : {status: 'ok', token: 'synthetic-session'});
                 if (cmd === 'software_update_status') return new Promise(resolve => f.reads.push(resolve));
                 if (cmd === 'software_update_request') return new Promise(resolve => f.writes.push({data, resolve}));
                 return Promise.resolve({status: 'ok'});
@@ -138,6 +144,8 @@ def check_approval_identity(browser):
 def check_update(browser):
     check_applying_lifetime(browser)
     check_approval_identity(browser)
+    check_restart_progress(browser)
+    check_target_reload(browser)
     page = browser.new_page()
     page.set_default_timeout(3000)
     errors = []
@@ -183,7 +191,8 @@ def check_update(browser):
         dict(candidate=CANDIDATE, approval=APPROVAL, confirmation='UPDATE'),
     ]
     for warning in dialogues:
-        assert CANDIDATE[:12] in warning and 'restart' in warning and 'disconnect' in warning and 'reload' in warning
+        assert CANDIDATE[:12] in warning and 'disconnect' in warning
+        assert 'This update may take 10–15 minutes. Please be patient. The reflector will restart, and you’ll need to sign back in to Admin.' in warning
     page.evaluate('fixture.writes[0].resolve({status: "ok", queued: true})')
     expect(maintenance).to_contain_text('Update request queued')
     expect(maintenance).not_to_contain_text('Update installed')
@@ -191,7 +200,7 @@ def check_update(browser):
     expect(update).to_be_disabled()
     check.click()
     respond(page, 4, status('read_only', phase='updated', installed=CANDIDATE, candidate=''))
-    expect(maintenance).to_contain_text('Update installed')
+    expect(maintenance).to_contain_text('Requested revision is installed')
     expect(maintenance).not_to_contain_text('Update request queued')
     assert page.evaluate('fixture.writes.length') == 1
     print('[PASS] Warning, cancel, one exact-candidate confirmation, queued vs. installed', flush=True)
@@ -204,7 +213,7 @@ def check_update(browser):
     expect(maintenance).to_contain_text('No approved update is available')
     respond(page, 5, status())
     expect(update).to_be_disabled()
-    expect(maintenance).not_to_contain_text(CANDIDATE[:12])
+    expect(maintenance).not_to_contain_text('Approved revision:')
 
     check.click()
     page.wait_for_function('fixture.reads.length === 8')
@@ -217,7 +226,7 @@ def check_update(browser):
     assert page.evaluate('fixture.writes.length') == 1
     check.click()
     respond(page, 9, status(candidate='a' * 39 + '\n'))
-    expect(maintenance).to_contain_text('Software updates are unavailable')
+    expect(maintenance).to_contain_text('Current update progress is unavailable')
     expect(update).to_be_disabled()
 
     check.click()
@@ -243,6 +252,148 @@ def check_update(browser):
     page.close()
 
 
+def check_restart_progress(browser):
+    page = browser.new_page()
+    page.set_default_timeout(3000)
+    load_admin(page)
+    sign_in(page)
+    maintenance = page.locator('#sec-maint')
+    update = maintenance.get_by_role('button', name='Update', exact=True)
+    respond(page, 0, status())
+    page.on('dialog', lambda dialog: dialog.accept())
+    update.click()
+    page.evaluate('fixture.writes[0].resolve({status: "ok", queued: true})')
+    respond(page, 1, status('busy'))
+    expect(maintenance).to_contain_text('Update request queued')
+    page.clock.run_for(10000)
+    respond(page, 2, {'status': 'error', 'message': 'No answer'})
+    expect(maintenance).to_contain_text('Current update progress is unavailable')
+    expect(maintenance).not_to_contain_text('Update request queued')
+    expect(update).to_be_disabled()
+    page.clock.run_for(10000)
+    respond(page, 3, status('busy', phase='applying'))
+    expect(maintenance).to_contain_text('The host is applying the update')
+    expect(maintenance).not_to_contain_text('Update request queued')
+    page.evaluate('fixture.disconnect(); fixture.reconnect()')
+    respond(page, 4, status('busy', phase='applying'))
+    expect(maintenance).to_contain_text('The host is applying the update')
+    assert page.evaluate('sessionStorage.getItem("urf-admin-token")') == 'synthetic-session'
+    page.evaluate('fixture.disconnect()')
+    expect(maintenance).to_contain_text('Disconnected')
+    expect(maintenance).not_to_contain_text('Update installed')
+    page.clock.run_for(20000)
+    assert page.evaluate('fixture.reads.length') == 5
+    page.evaluate('fixture.restart = true; fixture.reconnect()')
+    expect(page.locator('#admin-login')).to_contain_text('Sign in to check the update result')
+    assert page.evaluate('sessionStorage.getItem("urf-admin-token")') is None
+    assert page.evaluate('fixture.reads.length') == 5
+    sign_in(page)
+    respond(page, 5, status('read_only', phase='interrupted', candidate=''))
+    expect(maintenance).to_contain_text('update was interrupted')
+    page.clock.run_for(10000)
+    installed = status('read_only', phase='idle', installed=CANDIDATE, candidate='')
+    respond(page, 6, installed)
+    expect(maintenance).to_contain_text('Requested revision is installed')
+    page.clock.run_for(10000)
+    respond(page, 7, installed)
+    expect(maintenance).to_contain_text('Requested revision is installed')
+    assert page.evaluate('fixture.writes.length') == 1
+    print('[PASS] Automatic polling, unavailable status, restart sign-in and installed revision without replay', flush=True)
+    page.close()
+
+
+def check_target_reload(browser):
+    page = browser.new_page()
+    page.set_default_timeout(3000)
+    load_admin(page)
+    sign_in(page)
+    maintenance = page.locator('#sec-maint')
+    respond(page, 0, status())
+    page.on('dialog', lambda dialog: dialog.accept())
+    maintenance.get_by_role('button', name='Update', exact=True).click()
+    assert page.evaluate('fixture.writes.length') == 1
+    assert page.evaluate('JSON.parse(sessionStorage.getItem("urf-admin-update-target"))') == dict(
+        candidate=CANDIDATE, approval=APPROVAL, queued=False)
+    page.evaluate('sessionStorage.removeItem("urf-admin-token")')
+    load_admin(page, reload=True)
+    expect(page.locator('#admin-login')).to_contain_text('Sign in to check the update result')
+    sign_in(page)
+    respond(page, 0, status('busy'))
+    expect(maintenance).not_to_contain_text('Update request queued')
+    expect(maintenance).to_contain_text('Queueing was not confirmed')
+    refresh = maintenance.get_by_role('button', name='Refresh update status')
+    refresh.click()
+    respond(page, 1, status('read_only', phase='interrupted'))
+    expect(maintenance).to_contain_text('update was interrupted')
+    refresh.click()
+    respond(page, 2, status('read_only', phase='updated', candidate=''))
+    expect(maintenance).to_contain_text('Requested revision is not installed')
+    expect(maintenance).not_to_contain_text('Update installed')
+    refresh.click()
+    installed = status('read_only', phase='idle', installed=CANDIDATE, candidate='')
+    respond(page, 3, installed)
+    expect(maintenance).to_contain_text('Requested revision is installed')
+    maintenance.get_by_role('button', name='Dismiss update tracking').click()
+    assert page.evaluate('sessionStorage.getItem("urf-admin-update-target")') is None
+    load_admin(page, reload=True)
+    respond(page, 0, installed)
+    expect(maintenance).not_to_contain_text('Requested revision is installed')
+    assert page.evaluate('fixture.writes.length') == 0
+    maintenance.get_by_role('button', name='Refresh update status').click()
+    respond(page, 1, status())
+    maintenance.get_by_role('button', name='Update', exact=True).click()
+    page.get_by_role('button', name='Sign out').click()
+    expect(page.locator('#admin-login')).to_be_visible()
+    page.evaluate('fixture.writes[0].resolve({status: "ok", queued: true})')
+    assert page.evaluate('sessionStorage.getItem("urf-admin-update-target")') is None
+    page.evaluate('''sessionStorage.setItem("urf-admin-update-target", JSON.stringify(
+        {candidate: "invalid", approval: "a".repeat(40), queued: true}))''')
+    load_admin(page, reload=True)
+    expect(page.locator('#admin-login')).not_to_contain_text('Sign in to check the update result')
+    assert page.evaluate('sessionStorage.getItem("urf-admin-update-target")') is None
+    assert page.evaluate('fixture.writes.length') == 0
+    print('[PASS] Unacknowledged write, reload, unrelated reports, dismissal, logout and invalid storage without replay', flush=True)
+    page.close()
+
+
+def check_rejected_replacement(browser, sign_out=False):
+    page = browser.new_page()
+    page.set_default_timeout(3000)
+    load_admin(page)
+    sign_in(page)
+    maintenance = page.locator('#sec-maint')
+    update = maintenance.get_by_role('button', name='Update', exact=True)
+    target = 'JSON.parse(sessionStorage.getItem("urf-admin-update-target"))'
+    accepted = dict(candidate=CANDIDATE, approval=APPROVAL, queued=True)
+    replacement = 'b' * 40
+    page.on('dialog', lambda dialog: dialog.accept())
+    respond(page, 0, status())
+    update.click()
+    page.evaluate('fixture.writes[0].resolve({status: "ok", queued: true})')
+    respond(page, 1, status(candidate=replacement, approval=OTHER_APPROVAL))
+    assert page.evaluate(target) == accepted
+    update.click()
+    assert page.evaluate('fixture.writes[1].data') == dict(
+        candidate=replacement, approval=OTHER_APPROVAL, confirmation='UPDATE')
+    if sign_out:
+        page.get_by_role('button', name='Sign out').click()
+        expect(page.locator('#admin-login')).to_be_visible()
+    page.evaluate('fixture.writes[1].resolve({status: "error", code: "update_busy"})')
+    if sign_out:
+        assert page.evaluate(target) is None, 'Late rejection restored tracking after sign-out'
+        print('[PASS] Late replacement rejection does not undo sign-out', flush=True)
+    else:
+        installed = status('read_only', phase='idle', installed=CANDIDATE, candidate='')
+        respond(page, 2, installed)
+        assert page.evaluate(target) == accepted, 'Busy replacement discarded the accepted target'
+        expect(maintenance).to_contain_text('Requested revision is installed')
+        expect(maintenance.get_by_role('button', name='Dismiss update tracking')).to_be_visible()
+        print('[PASS] Busy replacement preserves accepted target and its installed result', flush=True)
+    page.close()
+
+
 if __name__ == '__main__':
     with sync_playwright() as playwright, playwright.chromium.launch() as chromium:
         check_update(chromium)
+        check_rejected_replacement(chromium)
+        check_rejected_replacement(chromium, sign_out=True)
