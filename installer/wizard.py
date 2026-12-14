@@ -34,6 +34,7 @@ NGCONF = Path('/etc/urf-review-nginx.conf')
 UNITDIR = Path('/etc/systemd/system')
 UNITS = ('urfd-ng.service', 'urf-review-web.service', 'urf-config-supervisor.service')
 PKGS = 'build-essential nlohmann-json3-dev libcurl4-gnutls-dev libopus-dev libssl-dev libwebsockets-dev pkg-config python3 iproute2 nginx time'
+SERVICE_POLICY = Path('/usr/sbin/policy-rc.d')
 REFLECTOR_UNIT = '''[Unit]
 Description=Enhanced URF reflector (native review)
 After=network-online.target
@@ -171,11 +172,48 @@ def assert_fresh():
     for unit in (*UNITS,'urfd.service','tcd.service','tcd-ng.service','mrefd.service'):
         result = subprocess.run(['systemctl','show',unit,'-p','LoadState','--value'],capture_output=True,text=True,timeout=10)
         if result.stdout.strip()!='not-found': raise RuntimeError('Existing or uncertain service: '+unit)
-    for exe in ('make','g++','pkg-config','ss','systemctl','/usr/sbin/nginx','/usr/bin/time'):
-        if not shutil.which(exe): raise RuntimeError('Missing prerequisite: '+exe)
-    if not Path('/etc/nginx/mime.types').is_file(): raise RuntimeError('nginx mime.types missing')
     for port in (8080,10101,10102):
         with socket.socket() as sock: sock.bind(('127.0.0.1',port))
+
+def ensure_prerequisites():
+    missing = []
+    for package in PKGS.split():
+        status = subprocess.run(['/usr/bin/dpkg-query', '-W', '-f=${db:Status-Status}', package],
+                                capture_output=True, text=True, timeout=10)
+        if status.returncode != 0 or status.stdout != 'installed':
+            missing.append(package)
+    if missing:
+        print('Installing missing prerequisites from configured APT repositories: ' + ' '.join(missing), flush=True)
+        # Never let package installation start the stock public nginx site.
+        # Do not replace a VM's existing service policy, even a dangling symlink.
+        policy_created = False
+        try:
+            run('/usr/bin/apt-get', 'update', timeout=300, umask=0o022)
+            if 'nginx' in missing:
+                try:
+                    with SERVICE_POLICY.open('xb') as policy:
+                        policy_created = True
+                        policy.write(b'#!/bin/sh\nexit 101\n')
+                    SERVICE_POLICY.chmod(0o755)
+                except FileExistsError as exc:
+                    raise RuntimeError('Existing package service policy; refusing to auto-install nginx. '
+                                       'Use a fresh VM or preinstall nginx with its default service disabled.') from exc
+            try:
+                run('/usr/bin/apt-get', 'install', '-y', *missing, timeout=600, umask=0o022)
+            finally:
+                if policy_created:
+                    # APT may have enabled the unit even though startup was denied.
+                    status = run('systemctl', 'show', 'nginx.service', '-p', 'LoadState', '--value', capture_output=True, text=True)
+                    if status.stdout.strip() != 'not-found':
+                        run('systemctl', 'disable', '--now', 'nginx.service')
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError('Could not prepare prerequisites. Check the APT or systemctl error above, then rerun setup.') from exc
+        finally:
+            if policy_created:
+                SERVICE_POLICY.unlink()
+    for exe in ('make','g++','pkg-config','ss','/usr/sbin/nginx','/usr/bin/time'):
+        if not shutil.which(exe): raise RuntimeError('Missing prerequisite after package check: '+exe)
+    if not Path('/etc/nginx/mime.types').is_file(): raise RuntimeError('nginx mime.types missing')
 
 def require_password_terminal():
     if 'SUDO_UID' in os.environ:
@@ -308,6 +346,8 @@ def install(options, https=None, *, admin_password_socket=None):
     chosen_password = password is not None
     files = generate(**options, admin_password=password)
     del password
+    assert_fresh()
+    ensure_prerequisites()
     if https: tls.ensure_certbot(run)
     created=[]; started=[]
     def file(p,b,mode):
@@ -446,6 +486,8 @@ def main(argv: list[str] | None = None):
             return
     os.umask(0o077)
     print('Prerequisite packages (fresh VM only): '+PKGS)
+    if a.install:
+        print('Setup installs missing prerequisites through APT after you confirm.')
     if a.install and a.https:
         print('HTTPS dependency: certbot will be installed if missing after you confirm (requires APT access).')
     if a.install: assert_fresh()

@@ -13,6 +13,52 @@ def load_wizard():
         return import_module('wizard')
 
 class WizardTests(unittest.TestCase):
+    def test_package_bootstrap_only_installs_missing_and_blocks_stock_nginx(self):
+        wizard = load_wizard()
+        for missing, fail in (((), False), (('build-essential',), False),
+                              (('build-essential', 'nginx'), False), (('nginx',), True)):
+            with self.subTest(missing=missing, fail=fail), tempfile.TemporaryDirectory() as directory:
+                policy = pathlib.Path(directory) / 'policy-rc.d'
+                def query(args, **kwargs):
+                    self.assertEqual(args[:3], ['/usr/bin/dpkg-query', '-W', '-f=${db:Status-Status}'])
+                    return subprocess.CompletedProcess(args, int(args[3] in missing),
+                                                       '' if args[3] in missing else 'installed')
+                def command(*args, **kwargs):
+                    if args[1] == 'install':
+                        self.assertEqual(args[3:], missing)
+                        self.assertEqual(kwargs['umask'], 0o022)
+                        if 'nginx' in missing:
+                            self.assertEqual(policy.read_text(), '#!/bin/sh\nexit 101\n')
+                            self.assertEqual(policy.stat().st_mode & 0o777, 0o755)
+                        if fail:
+                            raise subprocess.CalledProcessError(100, args)
+                    return subprocess.CompletedProcess(args, 0, 'loaded\n')
+                with patch.object(wizard, 'SERVICE_POLICY', policy), patch.object(wizard.subprocess, 'run', side_effect=query), \
+                        patch.object(wizard, 'run', side_effect=command) as run, \
+                        patch.object(wizard.shutil, 'which', side_effect=lambda exe: exe), \
+                        patch.object(wizard.Path, 'is_file', return_value=True):
+                    if fail:
+                        with self.assertRaisesRegex(RuntimeError, 'Could not prepare prerequisites'):
+                            wizard.ensure_prerequisites()
+                    else:
+                        wizard.ensure_prerequisites()
+                expected = ['update', 'install'] if missing else []
+                if 'nginx' in missing:
+                    expected += ['show', 'disable']
+                self.assertEqual([call.args[1] for call in run.call_args_list], expected)
+                self.assertFalse(policy.exists())
+
+    def test_fresh_preflight_allows_missing_build_tools(self):
+        wizard = load_wizard()
+        with patch.object(wizard.os, 'geteuid', return_value=0), \
+                patch.object(wizard.Path, 'read_text', return_value='ID=ubuntu\n'), \
+                patch.object(wizard.Path, 'is_dir', return_value=True), \
+                patch.object(wizard.os.path, 'lexists', return_value=False), \
+                patch.object(wizard.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'not-found\n')), \
+                patch.object(wizard.shutil, 'which', side_effect=lambda exe: exe if exe == 'systemctl' else None), \
+                patch.object(wizard.socket, 'socket'):
+            wizard.assert_fresh()
+
     def test_fresh_build_does_not_reuse_local_binaries_or_objects(self):
         wizard = load_wizard()
         with tempfile.TemporaryDirectory() as directory:
@@ -34,6 +80,7 @@ class WizardTests(unittest.TestCase):
                 raise RuntimeError('stop at build boundary')
 
             with patch.object(wizard, 'ROOT', root), patch.object(wizard, 'assert_fresh'), \
+                    patch.object(wizard, 'ensure_prerequisites'), \
                     patch.object(wizard, 'run', side_effect=inspect_staged_source), \
                     patch('sys.stdin', io.StringIO('INSTALL ON FRESH VM\n')), \
                     patch.object(wizard, 'generate', return_value={}):
@@ -137,6 +184,7 @@ class WizardTests(unittest.TestCase):
         with patch('sys.stdin',terminal), patch('sys.stdout',out), patch('sys.stderr',out), \
                 patch.dict(os.environ,{},clear=True), \
                 patch.object(wizard,'assert_fresh'), patch.object(wizard.socket,'socket'), \
+                patch.object(wizard,'ensure_prerequisites'), \
                 patch.object(wizard,'generate',side_effect=capture), \
                 patch.object(wizard.tempfile,'TemporaryDirectory',side_effect=RuntimeError('stop before build')), \
                 patch('getpass.getpass',side_effect=['',chosen+'#',chosen+';',chosen,'does not match',chosen,chosen]) as hidden:
@@ -176,6 +224,7 @@ class WizardTests(unittest.TestCase):
     def test_piped_install_still_generates_password_without_extra_input(self):
         wizard=load_wizard()
         with patch('sys.stdin',io.StringIO('INSTALL ON FRESH VM\n')), patch.object(wizard,'assert_fresh'), \
+                patch.object(wizard,'ensure_prerequisites'), \
                 patch.object(wizard.socket,'socket'), patch('getpass.getpass') as hidden, \
                 patch('configure.secrets.token_hex',wraps=secrets.token_hex) as random, \
                 patch.object(wizard.tempfile,'TemporaryDirectory',side_effect=RuntimeError('stop before build')):
@@ -187,8 +236,8 @@ class WizardTests(unittest.TestCase):
         from unittest.mock import patch
         wizard=load_wizard()
         https=('reflector.example.com','operator@example.com')
-        for tls, confirmation, expected in ((https,'no',[]), (https,'INSTALL ON FRESH VM',['confirm','certbot','build']),
-                                            (None,'INSTALL ON FRESH VM',['confirm','build'])):
+        for tls, confirmation, expected in ((https,'no',[]), (https,'INSTALL ON FRESH VM',['confirm','packages','certbot','build']),
+                                            (None,'INSTALL ON FRESH VM',['confirm','packages','build'])):
             with self.subTest(https=bool(tls),confirmation=confirmation):
                 steps=[]
                 def confirm(_):
@@ -199,6 +248,7 @@ class WizardTests(unittest.TestCase):
                     raise RuntimeError('build intentionally stopped')
                 with patch('builtins.input', side_effect=confirm), patch('sys.stdin',io.StringIO()), \
                         patch.object(wizard,'assert_fresh'), \
+                        patch.object(wizard,'ensure_prerequisites',side_effect=lambda: steps.append('packages')), \
                         patch.object(wizard.tls,'preflight'), patch.object(wizard,'generate',return_value={}), \
                         patch.object(wizard.tls,'ensure_certbot',side_effect=lambda run: steps.append('certbot')), \
                         patch.object(wizard.tempfile,'TemporaryDirectory',side_effect=stop_before_build):

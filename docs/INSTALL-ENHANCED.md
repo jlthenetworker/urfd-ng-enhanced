@@ -4,13 +4,9 @@ Use a fresh, disposable Ubuntu Server 24.04 x86-64 VM. Budget test target: 1 vCP
 
 ## Prerequisites
 
-```sh
-sudo apt update
-sudo apt install -y build-essential nlohmann-json3-dev libcurl4-gnutls-dev libopus-dev libssl-dev libwebsockets-dev pkg-config python3 iproute2 nginx time
-sudo systemctl disable --now nginx
-```
+Use a booted Ubuntu Server VM with Python 3 and working APT repositories. After you confirm, setup installs missing build and runtime packages (including `make` and nginx) before building the reflector. It suppresses automatic startup of the stock nginx service when installing nginx and uses its own dashboard service instead. If nginx is missing and the VM already has a custom `/usr/sbin/policy-rc.d`, setup stops without replacing that policy. Packages stay installed if a later setup step fails. Previewing sample files or cancelling does not install packages.
 
-Keep public HTTP blocked while installing the default nginx package. Do not run on a shared web host or existing reflector. Check available RAM and swap with `free -h`; provision extra swap if needed. The build uses one make job. OpenDHT and optional SQL backends are disabled in this review.
+Do not run on a shared web host or existing reflector. If nginx was preinstalled, leave its stock service disabled. Check available RAM and swap with `free -h`; provision extra swap if needed. The build uses one make job. OpenDHT and optional SQL backends are disabled in this review.
 
 ## Wizard
 

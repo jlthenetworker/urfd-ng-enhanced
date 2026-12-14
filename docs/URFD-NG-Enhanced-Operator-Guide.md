@@ -48,13 +48,7 @@ HTTPS and public radio are **independent choices**. HTTPS protects browser traff
 
 Use the release checkout or source bundle supplied by the maintainer. If cloning the [URFD-NG Enhanced repository](https://github.com/jlthenetworker/urfd-ng-enhanced), use your existing Git authentication as your normal user. Check out the designated release revision and record it with `git rev-parse --short HEAD`. Run the commands below from the **top-level directory**, where `setup.sh` sits next to `installer/` and `source/`. Do not use the upstream `source/setup.sh`, `source/docker/` or `source/reflector/build.sh` as substitutes.
 
-On the fresh VM, keep inbound HTTP blocked during package installation; Ubuntu's default nginx may start before the enhanced configuration is installed. Install prerequisites and stop the default nginx unit:
-
-```sh
-sudo apt update
-sudo apt install -y build-essential nlohmann-json3-dev libcurl4-gnutls-dev libopus-dev libssl-dev libwebsockets-dev pkg-config python3 iproute2 nginx time
-sudo systemctl disable --now nginx
-```
+On a fresh Ubuntu Server VM with Python 3 and working APT access, `./setup.sh` installs missing build and runtime packages after you confirm. It prevents the stock nginx service from starting when it installs nginx. If you preinstalled nginx, leave the stock service disabled. Cancelling setup or saving sample files does not install packages.
 
 For **2. Public HTTPS dashboard only** or **4. Public HTTPS dashboard and public radio**, setup installs `certbot` from the server's configured APT repositories if it is missing. This happens only after you confirm installation and requires working APT access. Setup reuses the standard APT installation and stops if it detects an incompatible Certbot installation, rather than adding a second copy. Private and public-radio-only installs and sample-only runs do not install Certbot. If another setup step fails later, the OS package stays installed.
 
