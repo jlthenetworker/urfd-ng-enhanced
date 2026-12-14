@@ -498,15 +498,10 @@ bool UpdateSha(const json &value)
 	return sha.size() == 40 && sha.find_first_not_of("0123456789abcdef") == std::string::npos;
 }
 
-// A policy file is the host's opt-in. Its contents and diagnostics stay with
-// the worker; only the bounded, validated status fields can reach Admin.
-json ReadSoftwareUpdateStatus(int dir, bool &fresh)
+json ReadUpdateRecord(int dir, const char *name, size_t members)
 {
 	struct stat st {};
-	UpdateFd policy(openat(dir, "policy.json", O_RDONLY | UpdateFileFlags));
-	if (!SafeUpdateFile(policy.fd, st))
-		return nullptr;
-	UpdateFd file(openat(dir, "status.json", O_RDONLY | UpdateFileFlags));
+	UpdateFd file(openat(dir, name, O_RDONLY | UpdateFileFlags));
 	if (!SafeUpdateFile(file.fd, st) || st.st_size <= 0 || st.st_size > off_t(UpdateStatusLimit))
 		return nullptr;
 	std::string bytes;
@@ -529,9 +524,22 @@ json ReadSoftwareUpdateStatus(int dir, bool &fresh)
 		if (event == json::parse_event_t::key) ++keys;
 		return true;
 	}, false);
-	if (!data.is_object() || data.size() != 7 || keys != 7 ||
-		!data.contains("format") || !data["format"].is_number_integer() || data["format"] != 1 ||
-		!data.contains("mode") || (data["mode"] != "manual" && data["mode"] != "automatic") ||
+	if (!data.is_object() || data.size() != members || keys != members ||
+		!data.contains("format") || !data["format"].is_number_integer() || data["format"] != 1)
+		return nullptr;
+	return data;
+}
+
+// A policy file is the host's opt-in. Its contents and diagnostics stay with
+// the worker; only the bounded, validated status fields can reach Admin.
+json ReadSoftwareUpdateStatus(int dir, bool &fresh)
+{
+	struct stat st {};
+	UpdateFd policy(openat(dir, "policy.json", O_RDONLY | UpdateFileFlags));
+	if (!SafeUpdateFile(policy.fd, st))
+		return nullptr;
+	const auto data = ReadUpdateRecord(dir, "status.json", 7);
+	if (data.is_null() || !data.contains("mode") || (data["mode"] != "manual" && data["mode"] != "automatic") ||
 		!data.contains("phase") || !data["phase"].is_string() ||
 		!data.contains("installed") || !UpdateSha(data["installed"]) ||
 		!data.contains("candidate") || (data["candidate"] != "" && !UpdateSha(data["candidate"])) ||
@@ -562,6 +570,22 @@ bool UpdateAlreadyQueued(int dir)
 	struct stat st {};
 	// Any entry (even an invalid one) occupies the queue. Never follow it.
 	return fstatat(dir, "request.json", &st, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT;
+}
+
+void AddSoftwareUpdateOfferTag(int dir, json &status)
+{
+	const auto label = ReadUpdateRecord(dir, "offer-tag.json", 5);
+	if (label.is_null() || !label.contains("candidate") || label["candidate"] != status["candidate"] ||
+		!label.contains("approval") || label["approval"] != status["approval"] ||
+		!label.contains("checked_at") || !label["checked_at"].is_number_integer() ||
+		label["checked_at"] != status["checked_at"] || !label.contains("tag") || !label["tag"].is_string())
+		return;
+	const auto &tag = label["tag"].get_ref<const std::string &>();
+	constexpr size_t prefixLength = sizeof("urf-update-") - 1;
+	if (tag.size() > prefixLength && tag.size() <= 1024 - (sizeof("refs/tags/") - 1) &&
+		tag.compare(0, prefixLength, "urf-update-") == 0 &&
+		tag.find_first_not_of("0123456789", prefixLength) == std::string::npos)
+		status["tag"] = tag;
 }
 
 bool CanQueueSoftwareUpdate(int dir)
@@ -615,6 +639,8 @@ json SoftwareUpdateStatus()
 	}
 	status["status"] = "ok";
 	status["availability"] = availability;
+	if (phase == "available")
+		AddSoftwareUpdateOfferTag(dir.fd, status);
 	return status;
 }
 

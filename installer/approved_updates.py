@@ -310,7 +310,8 @@ class GitSource:
         if sha == installed:
             return None
         incoming.git('merge-base', '--is-ancestor', installed, sha, in_repo=True)
-        return Candidate(incoming, sha, incoming.tree(sha), oid.decode('ascii'), source_sha256)
+        return Candidate(incoming, sha, incoming.tree(sha), oid.decode('ascii'), source_sha256,
+                         ref.rsplit(b'/', 1)[1].decode('ascii'))
 
     def discover_http(self, work, installed, pin, verified):
         incoming = OfflineGitRepository(work, self.git_identity)
@@ -339,7 +340,8 @@ class GitSource:
                 return None
             require_ancestor(objects, target, parents, installed.encode('ascii'))
             entries = offline_tree(objects, tree)
-        return Candidate(incoming, target.decode('ascii'), entries, oid.decode('ascii'), source_sha256)
+        return Candidate(incoming, target.decode('ascii'), entries, oid.decode('ascii'), source_sha256,
+                         ref.rsplit(b'/', 1)[1].decode('ascii'))
 
 
 def signed_tag(raw, ref, target):
@@ -632,6 +634,7 @@ class Candidate:
     entries: dict
     approval: str
     source_sha256: str
+    tag: str
 
     def extract(self):
         # Hash exactly what the trusted worker writes, not an inventory from
@@ -988,6 +991,16 @@ class Worker:
         self.state.write('status.json', status)
         return status
 
+    def publish_offer(self, policy, candidate, *, checked_at=None):
+        status = self.publish(policy, 'available', candidate.sha, candidate.approval, checked_at=checked_at)
+        # Preserve format-1 status for older readers; this label is optional.
+        label = {key: status[key] for key in ('format', 'candidate', 'approval', 'checked_at')}
+        try:
+            self.state.write('offer-tag.json', dict(label, tag=candidate.tag))
+        except (OSError, Blocked):
+            pass  # Presentation metadata must not affect queueing or applying.
+        return status
+
     def discard_request(self):
         self.state.read('request.json', tolerate_invalid=True)
         self.state.remove('request.json')
@@ -1286,7 +1299,7 @@ class Worker:
         with self.state.lock('request.lock'):
             approved, original_check = self.approved(policy, sha, approval)
             if not apply or not approved:
-                return self.publish(policy, 'available', sha, approval, checked_at=original_check)
+                return self.publish_offer(policy, candidate, checked_at=original_check)
         try:
             tree = candidate.extract()
             native.ready(candidate)
@@ -1302,7 +1315,7 @@ class Worker:
                 return self.publish(policy, 'blocked', sha, approval)
             approved, _ = self.approved(policy, sha, approval)
             if not approved:
-                return self.publish(policy, 'available', sha, approval)
+                return self.publish_offer(policy, candidate)
             attempt = {'format': 1, 'installed': policy['installed'], 'candidate': sha,
                        'approval': approval, 'phase': 'applying', 'layout': layout,
                        'prior_receipt': policy['receipt'], 'checkpoint': None}

@@ -307,6 +307,7 @@ with tempfile.TemporaryDirectory(dir=repo.parent) as temp:
             self.assertEqual(list(candidate.repo.work.iterdir()), [])  # No host object storage.
             self.assertEqual((candidate.extract() / 'update.sh').read_text(), 'approved')
         self.assertEqual(candidate.approval, self.git('rev-parse', 'urf-update-1'))
+        self.assertEqual(candidate.tag, 'urf-update-1')
 
     def test_offline_boundary_drops_privileges_hides_host_and_denies_sockets(self):
         import approved_update_git as sandbox
@@ -696,11 +697,18 @@ class WorkerTests(unittest.TestCase):
         self.configure()
         offered = self.worker.poll(apply=False)
         self.assertEqual(offered.get('approval'), self.git('rev-parse', 'refs/tags/urf-update-1'))
+        label = self.worker.state.read('offer-tag.json')[0]
+        self.assertEqual(label, dict(format=1, tag='urf-update-1', candidate=self.tip,
+                                    approval=offered['approval'], checked_at=offered['checked_at']))
+        self.assertNotIn('tag', offered)
         self.queue(self.tip)
         self.approve('urf-update-2', 'new approval, same commit')
         offered = self.worker.poll(apply=True)
         self.assertEqual(offered['phase'], 'available')
         self.assertEqual(offered['approval'], self.git('rev-parse', 'refs/tags/urf-update-2'))
+        self.assertEqual(self.worker.state.read('offer-tag.json')[0],
+                         dict(label, tag='urf-update-2', approval=offered['approval'],
+                              checked_at=offered['checked_at']))
         self.assertFalse((self.path / 'request.json').exists())
         self.assertEqual(self.applied, [])
 
