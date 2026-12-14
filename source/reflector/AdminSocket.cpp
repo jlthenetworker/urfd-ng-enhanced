@@ -371,14 +371,49 @@ static nlohmann::json CmdUrfPeerList()
 	nlohmann::json peers = nlohmann::json::array();
 	// Status is by callsign only; a live session need not match the saved endpoint or modules.
 	for (const auto &peer : saved)
+	{
 		peers.push_back({{"callsign", peer.callsign}, {"address", peer.address}, {"modules", peer.modules},
 			{"port", peer.port}, {"connected", connected.count(peer.callsign) != 0}});
+		if (!peer.revision.empty())
+			peers.back()["revision"] = peer.revision;
+	}
 	return {{"status", "ok"}, {"enabled", ActiveUrfListener() != UrfListener::disabled}, {"modules", OpenUrfModules()}, {"peers", std::move(peers)}};
 }
 
-static nlohmann::json CmdUrfPeerAdd(const nlohmann::json &cmd)
+enum class UrfPeerAction { add, edit, remove };
+
+static nlohmann::json CmdUrfPeerWrite(const nlohmann::json &cmd, UrfPeerAction action)
 {
-	for (const char *field : {"callsign", "address", "modules"})
+	if (!cmd.contains("callsign") || !cmd["callsign"].is_string())
+		return {{"status", "error"}, {"message", "callsign must be a string"}};
+	const auto callsign = cmd["callsign"].get<std::string>();
+	std::string revision;
+	if (action != UrfPeerAction::add)
+	{
+		if (cmd.contains("revision") && cmd["revision"].is_string())
+			revision = cmd["revision"].get<std::string>();
+		if (revision.size() != 64 || revision.find_first_not_of("0123456789abcdef") != std::string::npos)
+			return {{"status", "error"}, {"message", "refresh the saved list and select a current peer row"}};
+	}
+
+	// Keep running policy and the watched path stable through persistence, in
+	// the same lock order as SIGHUP. Don't wait for an in-progress config reload.
+	std::unique_lock<std::mutex> config(BMConfigMutex(), std::try_to_lock);
+	if (!config.owns_lock())
+		return {{"status", "error"}, {"message", "configuration is busy; retry shortly"}};
+	const auto write = [&](const CInterlinkMap::StaticUrfPeer *replacement) -> nlohmann::json {
+		const auto error = g_GateKeeper.WriteStaticUrfPeer(callsign, revision, replacement);
+		if (!error.empty())
+			return {{"status", "error"}, {"message", error}};
+		return {{"status", "ok"}, {"message", action == UrfPeerAction::remove ? "removed from saved links" : "saved"}};
+	};
+	if (action == UrfPeerAction::remove)
+	{
+		if (!cmd.contains("confirmed") || cmd["confirmed"] != true)
+			return {{"status", "error"}, {"message", "confirm deletion of the saved peer link"}};
+		return write(nullptr);
+	}
+	for (const char *field : {"address", "modules"})
 		if (!cmd.contains(field) || !cmd[field].is_string())
 			return {{"status", "error"}, {"message", "callsign, address and modules must be strings"}};
 	// Use a wide unsigned value so a large or negative JSON integer cannot narrow to a valid port.
@@ -386,11 +421,6 @@ static nlohmann::json CmdUrfPeerAdd(const nlohmann::json &cmd)
 	if (port < CInterlinkMap::MinPort || port > CInterlinkMap::MaxPort)
 		return {{"status", "error"}, {"message", "peer port must be an integer from 1024 to 49000"}};
 
-	// Keep the running module policy and watched path stable through persistence, in
-	// the same lock order as SIGHUP. Don't wait for an in-progress config reload.
-	std::unique_lock<std::mutex> config(BMConfigMutex(), std::try_to_lock);
-	if (!config.owns_lock())
-		return {{"status", "error"}, {"message", "configuration is busy; retry shortly"}};
 	const auto listener = ActiveUrfListener();
 	if (listener == UrfListener::disabled)
 		return {{"status", "error"}, {"message", "URF is disabled"}};
@@ -407,9 +437,8 @@ static nlohmann::json CmdUrfPeerAdd(const nlohmann::json &cmd)
 		if (listener == UrfListener::ipv4Only)
 			return {{"status", "error"}, {"message", "IPv6 requires a running URF IPv6 listener"}};
 	}
-	const auto error = g_GateKeeper.AddStaticUrfPeer({cmd["callsign"].get<std::string>(), address, modules, uint16_t(port)});
-	return error.empty() ? nlohmann::json{{"status", "ok"}, {"message", "saved"}} :
-		nlohmann::json{{"status", "error"}, {"message", error}};
+	const CInterlinkMap::StaticUrfPeer replacement {callsign, address, modules, uint16_t(port)};
+	return write(&replacement);
 }
 
 namespace {
@@ -956,7 +985,11 @@ else if (command == "tg_add")
 	else if (command == "urf_peer_list")
 		return CmdUrfPeerList();
 	else if (command == "urf_peer_add")
-		return CmdUrfPeerAdd(cmd);
+		return CmdUrfPeerWrite(cmd, UrfPeerAction::add);
+	else if (command == "urf_peer_edit")
+		return CmdUrfPeerWrite(cmd, UrfPeerAction::edit);
+	else if (command == "urf_peer_delete")
+		return CmdUrfPeerWrite(cmd, UrfPeerAction::remove);
 	else if (command == "credentials_flush")
 		return CmdCredentialsFlush(cmd);
 	else if (command == "credentials_status")

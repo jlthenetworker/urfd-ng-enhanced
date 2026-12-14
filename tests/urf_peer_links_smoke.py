@@ -63,10 +63,10 @@ def fixture(data, callsign, address, urf_port, enabled=True):
 
 
 @contextmanager
-def start(urfd, settings):
+def start(urfd, settings, *, env=None):
     data, admin_port, password = settings
     with (data / 'reflector.log').open('w+') as log:
-        service = subprocess.Popen([urfd, data / 'urfd.ini'], cwd=data, stdout=log, stderr=subprocess.STDOUT)
+        service = subprocess.Popen([urfd, data / 'urfd.ini'], cwd=data, env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
             deadline = time.monotonic() + 10
             while True:

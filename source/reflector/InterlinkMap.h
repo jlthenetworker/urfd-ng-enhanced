@@ -40,10 +40,13 @@ public:
 	{
 		std::string callsign, address, modules;
 		uint16_t port;
+		std::string revision {};
 	};
 	// Saved rows, not the resolved runtime map. These take only the file lock.
 	std::string ListStaticUrfPeers(std::vector<StaticUrfPeer> &peers);
-	std::string AddStaticUrfPeer(const StaticUrfPeer &peer);
+	// A null replacement deletes the uniquely identified saved row.
+	std::string WriteStaticUrfPeer(const std::string &callsign, const std::string &revision,
+		const StaticUrfPeer *replacement);
 
 	// constructor
 	CInterlinkMap() = default;

@@ -83,6 +83,7 @@ bool ReadWholeFile(const std::string &path, std::string &content, SFileStamp *re
 // inPlace, where that cannot be (a file mounted on its own, a directory urfd may not write)
 // it is written in place instead. With expected, require the same existing regular file,
 // verify its owner, mode and access ACL are preserved, and forbid in-place writes.
+// The caller must coordinate writers: the pre-rename checks are not an atomic CAS.
 // An empty string means done, else the error.
 std::string ReplaceFile(const std::string &path, const std::string &content, bool inPlace, const SFileStamp *expected = nullptr);
 

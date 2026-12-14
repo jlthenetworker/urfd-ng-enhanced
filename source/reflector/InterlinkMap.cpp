@@ -29,6 +29,7 @@
 #include <array>
 #include <charconv>
 #include <set>
+#include <openssl/sha.h>
 #include <string_view>
 #include <string.h>
 #include <arpa/inet.h>
@@ -159,23 +160,67 @@ bool IsSelfLink(const std::string &callsign)
 	return callsign == g_Configure.GetString(g_Keys.names.callsign) ||
 		(g_Configure.Contains(g_Keys.m17.callsign) && callsign == g_Configure.GetString(g_Keys.m17.callsign));
 }
+
+bool HasPortField(std::string_view field) { return !field.empty() && IsDigit(field.front()); }
+
+std::string_view WithoutComment(std::string_view field)
+{
+	return !field.empty() && field.front() == '#' ? std::string_view{} : field;
+}
+
+bool IsCanonicalUrfRow(const std::array<std::string_view, 5> &fields, const std::string &callsign)
+{
+	// The native loader accepts legacy casing, but Admin must not mutate an
+	// identity based only on the normalized key or inferred protocol.
+	return fields[0] == callsign &&
+		ParseStaticTail(WithoutComment(fields[3]), WithoutComment(fields[4]), DefaultUrfPort, "URF").protocol == "URF";
+}
+
+bool ParseEditableUrf(const std::array<std::string_view, 5> &fields,
+                      const std::string &callsign, CInterlinkMap::StaticUrfPeer &peer)
+{
+	const std::string address(fields[1]), modules = UpperField(fields[2]);
+	if (!ValidAddress(address) || !ValidModules(modules))
+		return false;
+	// Keep the same inline-comment rules as the saved URF list.
+	const auto route = ParseStaticTail(WithoutComment(fields[3]), WithoutComment(fields[4]), DefaultUrfPort, "URF");
+	if (UpperField(route.protocol) != "URF")
+		return false;
+	peer = {callsign, address, modules, uint16_t(route.port)};
+	return true;
+}
+
+std::string PeerRevision(const std::string &path, const std::string &content, const std::string &callsign)
+{
+	// Bind the edit to the exact saved file and its configured path, not live state.
+	const auto input = path + '\0' + callsign + '\0' + content;
+	unsigned char digest[SHA256_DIGEST_LENGTH];
+	SHA256(reinterpret_cast<const unsigned char *>(input.data()), input.size(), digest);
+	std::string hex;
+	for (auto byte : digest)
+	{
+		hex += "0123456789abcdef"[byte >> 4];
+		hex += "0123456789abcdef"[byte & 15];
+	}
+	return hex;
+}
 }
 
 std::string CInterlinkMap::ListStaticUrfPeers(std::vector<StaticUrfPeer> &peers)
 {
-	std::string content;
+	std::string content, path;
 	{
 		// A background reload may be resolving DNS while holding this mutex.
 		std::unique_lock<std::mutex> file(m_FileMutex, std::try_to_lock);
 		if (!file.owns_lock())
 			return "interlink file is busy; retry shortly";
-		const auto path = GetFilename();
+		path = GetFilename();
 		SFileStamp stamp;
 		if (! ReadWholeFile(path, content, &stamp) || stamp != SFileStamp::Of(path))
 			return "cannot read the configured interlink file";
 	}
 	peers.clear();
-	std::set<std::string> seen;
+	std::set<std::string> seen, present, ambiguous;
 	const bool loadDht =
 #ifdef NO_DHT
 		false;
@@ -190,6 +235,8 @@ std::string CInterlinkMap::ListStaticUrfPeers(std::vector<StaticUrfPeer> &peers)
 		const auto callsign = UpperField(fields[0]);
 		if (! IsUrfCallsign(callsign) || IsSelfLink(callsign))
 			continue;
+		if (!present.insert(callsign).second)
+			ambiguous.insert(callsign);
 		const bool isStatic = !fields[2].empty();
 		// A bare callsign never enters the runtime map. A one-token DHT entry
 		// only does when DHT is running. Any static entry takes precedence even
@@ -198,31 +245,33 @@ std::string CInterlinkMap::ListStaticUrfPeers(std::vector<StaticUrfPeer> &peers)
 			continue;
 		if (!seen.insert(callsign).second || !isStatic)
 			continue;
-		const std::string address(fields[1]), modules = UpperField(fields[2]);
-		if (! ValidAddress(address) || ! ValidModules(modules))
+		StaticUrfPeer peer;
+		if (!ParseEditableUrf(fields, callsign, peer))
 			continue;
-		// Native URF selects peers by callsign prefix. A trailing comment
-		// after the required fields is not a protocol override in this view.
-		const auto fourth = fields[3].empty() || fields[3].front() == '#' ? std::string_view{} : fields[3];
-		const auto fifth = fields[4].empty() || fields[4].front() == '#' ? std::string_view{} : fields[4];
-		const auto route = ParseStaticTail(fourth, fifth, DefaultUrfPort, "URF");
-		if (UpperField(route.protocol) != "URF")
-			continue;
-		peers.push_back({callsign, address, modules, uint16_t(route.port)});
+		if (row.find('\0') == std::string::npos && IsCanonicalUrfRow(fields, callsign))
+			peer.revision = PeerRevision(path, content, callsign);
+		peers.push_back(std::move(peer));
 	}
+	for (auto &peer : peers)
+		if (ambiguous.count(peer.callsign))
+			peer.revision.clear();
 	return "";
 }
 
-std::string CInterlinkMap::AddStaticUrfPeer(const StaticUrfPeer &peer)
+std::string CInterlinkMap::WriteStaticUrfPeer(const std::string &callsign, const std::string &revision,
+                                            const StaticUrfPeer *replacement)
 {
-	if (! IsUrfCallsign(peer.callsign) || IsSelfLink(peer.callsign))
+	if (!IsUrfCallsign(callsign) || IsSelfLink(callsign))
 		return "invalid URF peer callsign or self-link";
-	if (! ValidAddress(peer.address))
-		return "invalid peer hostname or IP address";
-	if (! ValidModules(peer.modules))
-		return "select unique modules open to URF";
-	if (peer.port < MinPort || peer.port > MaxPort)
-		return "peer port must be an integer from 1024 to 49000";
+	if (replacement)
+	{
+		if (!ValidAddress(replacement->address))
+			return "invalid peer hostname or IP address";
+		if (!ValidModules(replacement->modules))
+			return "select unique modules open to URF";
+		if (replacement->port < MinPort || replacement->port > MaxPort)
+			return "peer port must be an integer from 1024 to 49000";
+	}
 
 	std::unique_lock<std::mutex> file(m_FileMutex, std::try_to_lock);
 	if (!file.owns_lock())
@@ -230,19 +279,68 @@ std::string CInterlinkMap::AddStaticUrfPeer(const StaticUrfPeer &peer)
 	const auto path = GetFilename();
 	SFileStamp stamp;
 	std::string content;
-	if (! ReadWholeFile(path, content, &stamp))
+	if (!ReadWholeFile(path, content, &stamp))
 		return "cannot read the configured interlink file";
-	std::istringstream rows(content);
-	std::string row;
-	while (std::getline(rows, row))
-		if (UpperField(RowFields(row)[0]) == peer.callsign)
-			return "peer callsign is already listed";
 
-	const auto firstLf = content.find('\n');
-	const char *eol = firstLf != std::string::npos && firstLf > 0 && content[firstLf - 1] == '\r' ? "\r\n" : "\n";
-	if (!content.empty() && content.back() != '\n')
-		content += eol;
-	content += peer.callsign + ' ' + peer.address + ' ' + peer.modules + ' ' + std::to_string(peer.port) + " URF" + eol;
+	const bool add = replacement && revision.empty();
+	std::string_view target;
+	size_t targetStart = std::string::npos, targetEnd = 0;
+	for (size_t start = 0; start < content.size();)
+	{
+		const auto lf = content.find('\n', start);
+		const auto end = lf == std::string::npos ? content.size() : lf;
+		const auto row = std::string_view(content).substr(start, end - start);
+		if (UpperField(RowFields(row)[0]) == callsign)
+		{
+			if (add)
+				return "peer callsign is already listed";
+			if (targetStart != std::string::npos)
+				return "ambiguous peer callsign; resolve duplicate rows in the interlink file";
+			target = row;
+			targetStart = start;
+			targetEnd = end;
+		}
+		start = end + 1;
+	}
+
+	if (add)
+	{
+		const auto firstLf = content.find('\n');
+		const char *eol = firstLf != std::string::npos && firstLf > 0 && content[firstLf - 1] == '\r' ? "\r\n" : "\n";
+		if (!content.empty() && content.back() != '\n')
+			content += eol;
+		content += callsign + ' ' + replacement->address + ' ' + replacement->modules + ' ' +
+			std::to_string(replacement->port) + " URF" + eol;
+	}
+	else
+	{
+		if (targetStart == std::string::npos || revision != PeerRevision(path, content, callsign))
+			return "stale peer selection; refresh the saved list";
+		const auto fields = RowFields(target);
+		StaticUrfPeer saved;
+		if (target.find('\0') != std::string_view::npos || !IsCanonicalUrfRow(fields, callsign) ||
+			!ParseEditableUrf(fields, callsign, saved))
+			return "selected row is not an editable static URF peer";
+		if (!replacement)
+			content.erase(targetStart, targetEnd - targetStart + (targetEnd < content.size()));
+		else
+		{
+			// Replace the three editable fields right-to-left. Keep the callsign,
+			// protocol spelling, comment, spacing and line ending as written.
+			const auto offset = [&](std::string_view field) { return targetStart + (field.data() - target.data()); };
+			const auto addressAt = offset(fields[1]), modulesAt = offset(fields[2]);
+			const auto port = std::to_string(replacement->port);
+			if (HasPortField(fields[3]))
+			{
+				const auto suffix = fields[3].find_first_not_of("0123456789");
+				content.replace(offset(fields[3]), std::min(suffix, fields[3].size()), port);
+			}
+			else
+				content.insert(modulesAt + fields[2].size(), " " + port);
+			content.replace(modulesAt, fields[2].size(), replacement->modules);
+			content.replace(addressAt, fields[1].size(), replacement->address);
+		}
+	}
 	// Do not reload here: the regular file watcher will resolve addresses and load it.
 	return ReplaceFile(path, content, false, &stamp).empty() ? "" : "cannot safely replace the configured interlink file";
 }

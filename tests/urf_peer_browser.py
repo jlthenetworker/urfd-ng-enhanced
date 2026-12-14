@@ -48,7 +48,8 @@ def load_admin(page, *, token: str | None = 'synthetic-session', hold_auth=False
                     if (fixture.listReplies) return new Promise(resolve => fixture.listReplies.push(resolve));
                     return Promise.resolve(fixture.list);
                 }
-                if (cmd === 'urf_peer_add') return new Promise(resolve => { fixture.writeReply = resolve; });
+                if (['urf_peer_add', 'urf_peer_edit', 'urf_peer_delete'].includes(cmd))
+                    return new Promise(resolve => { fixture.writeReply = resolve; });
                 if (cmd === 'status') return Promise.resolve({status: 'ok', reflector: 'URF000', modules: 'ABZ'});
                 return Promise.resolve({status: 'ok'});
             }
@@ -273,6 +274,50 @@ def check_refresh_and_pending_write(page, section, refresh, save):
     assert writes(page) == before + [payload, payload]  # both individually confirmed
 
 
+def check_existing_row(page, section, refresh):
+    peer = dict(callsign='URFB02', address='remote.invalid', modules='AB',
+                port=14017, connected=True, revision='a' * 64)
+    list_peers(page, refresh, peers=[peer])
+    row = section.get_by_role('row').filter(has_text='URFB02')
+    row.get_by_role('button', name='Edit').click()
+    list_peers(page, refresh, peers=[peer | {'revision': 'c' * 64}])
+    page.once('dialog', lambda dialog: dialog.accept())
+    section.get_by_role('button', name='Save peer changes').click()
+    assert page.evaluate('fixture.commands.at(-1).data.revision') == 'a' * 64
+    page.evaluate('fixture.finishWrite({status: "error", message: "stale peer selection; refresh the saved list"})')
+    expect(section.locator('#urf-peer-alerts')).to_contain_text('stale peer selection')
+    section.get_by_role('button', name='Cancel edit').click()
+    expect(section.get_by_label('Peer callsign')).to_be_editable()
+    list_peers(page, refresh, peers=[peer])
+    row.get_by_role('button', name='Edit').click()
+    expect(section.get_by_label('Peer callsign')).to_have_value('URFB02')
+    expect(section.get_by_label('Peer callsign')).to_have_attribute('readonly', '')
+    expect(section.get_by_label('UDP port')).to_have_value('14017')
+    expect(section.get_by_role('checkbox', name='Module B')).to_be_checked()
+    section.get_by_label('Peer host').fill('new.invalid')
+    section.get_by_label('UDP port').fill('14018')
+    section.get_by_role('checkbox', name='Module B').uncheck()
+    page.once('dialog', lambda dialog: dialog.accept())
+    section.get_by_role('button', name='Save peer changes').click()
+    assert page.evaluate('fixture.commands.at(-1)') == {'cmd': 'urf_peer_edit', 'data': {
+        'callsign': 'URFB02', 'address': 'new.invalid', 'modules': 'A', 'port': 14018, 'revision': 'a' * 64}}
+    peer.update(address='new.invalid', modules='A', port=14018, revision='b' * 64)
+    page.evaluate('peer => { fixture.list.peers = [peer]; fixture.finishWrite({status: "ok"}); }', peer)
+    expect(row).to_contain_text('new.invalid')
+    expect(row).to_contain_text('Connected (callsign match)')
+    prior = peer_commands(page)
+    page.once('dialog', lambda dialog: dialog.dismiss())
+    row.get_by_role('button', name='Delete').click()
+    assert peer_commands(page) == prior
+    page.once('dialog', lambda dialog: dialog.accept())
+    row.get_by_role('button', name='Delete').click()
+    assert page.evaluate('fixture.commands.at(-1)') == {'cmd': 'urf_peer_delete', 'data': {
+        'callsign': 'URFB02', 'revision': 'b' * 64, 'confirmed': True}}
+    page.evaluate('fixture.list.peers = []; fixture.finishWrite({status: "ok"})')
+    expect(section.get_by_text('No URF peer links saved')).to_be_visible()
+    expect(section.locator('#urf-peer-alerts')).to_contain_text('does not confirm a disconnect')
+
+
 def check_urf_peer_editor(browser):
     context = browser.new_context()
     try:
@@ -318,6 +363,7 @@ def check_urf_peer_editor(browser):
             'Live sessions are matched by callsign only. '
             'An existing session may still use earlier settings instead of the saved host, UDP port or modules shown here.'
         )
+        check_existing_row(page, section, refresh)
 
         inert_markup = '<em data-peer-probe>host</em>'
         list_peers(page, refresh, peers=[
@@ -327,16 +373,16 @@ def check_urf_peer_editor(browser):
              'port': 14017, 'connected': True},
         ])
         expect(section.get_by_role('row').filter(has_text='URFA01').get_by_role('cell')).to_have_text([
-            'URFA01', inert_markup, 'A', '10017', 'No live session',
+            'URFA01', inert_markup, 'A', '10017', 'No live session', '—',
         ])
         expect(section.get_by_role('row').filter(has_text='URFB02').get_by_role('cell')).to_have_text([
-            'URFB02', 'remote.invalid', 'AB', '14017', 'Connected (callsign match)',
+            'URFB02', 'remote.invalid', 'AB', '14017', 'Connected (callsign match)', '—',
         ])
         expect(section.locator('[data-peer-probe]')).to_have_count(0)
         check_confirmed_create(page, section, refresh, save)
         check_refresh_and_pending_write(page, section, refresh, save)
         assert not errors, errors
-        print('[PASS] URF peer list, confirmed creation, refresh and navigation races', flush=True)
+        print('[PASS] URF peer add, edit, stale rejection, delete confirmation, readback and navigation races', flush=True)
     finally:
         context.close()
 
