@@ -65,6 +65,9 @@ def generate(callsign, url, modules='A', protocols=('M17',), bind='127.0.0.1', e
     out={v:'' for k,v in files.items() if k!='PidPath'}
     for section,file in [('DMR ID DB','dmrid.dat'),('NXDN ID DB','nxdn.dat'),('YSF TX/RX DB','ysfnode.dat')]:
         sections[section]={'Mode':'file','FilePath':data_dir+'/'+file}; out[file]=''
+    if 'MMDVM' in protocols or 'DMRPlus' in protocols:
+        # The reflector fetches and caches the directory; keep local entries usable.
+        sections['DMR ID DB'].update(Mode='both', URL='https://radioid.net/static/user.csv', RefreshMin=1440)
     out['urfd.ini']='\n'.join('['+k+']\n'+'\n'.join(f'{a} = {b}' for a,b in v.items())+'\n' for k,v in sections.items())
     if tc_modules: out['tcd.ini']=f'ServerAddress = {tc_host}\nPort = 10100\nModules = {tc_modules}\nPassword = {tc_secret}\nMonitor = false\n'
     out['health-policy.json']=json.dumps({'required_transcoder_sessions':sessions,'required_bridge_names':[],'activation_allowed':False},indent=2)+'\n'

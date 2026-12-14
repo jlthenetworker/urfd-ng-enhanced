@@ -12,6 +12,29 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(c['MMDVMClient']['Enable'],'false'); self.assertEqual(c['CallingHome']['Enable'],'false'); self.assertEqual(c['DHT']['Enable'],'false'); self.assertEqual(c['Admin']['BindingAddress'],'127.0.0.1'); self.assertEqual(c['WebSocket']['BindingAddress'],'127.0.0.1')
         self.assertEqual(engine.endpoints(f['urfd.ini'].encode())[0],{('tcp','127.0.0.1:10101'),('tcp','127.0.0.1:10102'),('udp','127.0.0.1:17000')}); self.assertEqual(engine.required_tc_sessions(f['urfd.ini'].encode(),json.loads(f['health-policy.json'])),0)
     def test_unique(self): self.assertNotEqual(parse(self.gen()['urfd.ini'])['Admin']['Password'],parse(self.gen()['urfd.ini'])['Admin']['Password'])
+    def test_dmr_protocols_enable_directory_and_keep_local_data(self):
+        for protocol in ('MMDVM', 'DMRPlus'):
+            with self.subTest(protocol=protocol):
+                files = self.gen(protocols=('M17', protocol), data_dir='/custom/urf')
+                self.assertEqual(dict(parse(files['urfd.ini'])['DMR ID DB']), {
+                    'Mode': 'both', 'URL': 'https://radioid.net/static/user.csv',
+                    'RefreshMin': '1440', 'FilePath': '/custom/urf/dmrid.dat',
+                })
+                self.assertEqual(files['dmrid.dat'], '')
+
+    def test_other_lookup_defaults_remain_file_only(self):
+        for protocols in (('M17',), ('MMDVM',)):
+            with self.subTest(protocols=protocols):
+                files = self.gen(protocols=protocols)
+                config = parse(files['urfd.ini'])
+                lookups = [('NXDN ID DB', 'nxdn.dat'), ('YSF TX/RX DB', 'ysfnode.dat')]
+                if 'MMDVM' not in protocols:
+                    lookups.append(('DMR ID DB', 'dmrid.dat'))
+                for section, name in lookups:
+                    self.assertEqual(dict(config[section]), {
+                        'Mode': 'file', 'FilePath': '/usr/local/etc/urfd-ng/' + name,
+                    })
+                    self.assertEqual(files[name], '')
     def test_all_modules(self):
         c=parse(self.gen(modules='ABCDEFGHIJKLMNOPQRSTUVWXYZ')['urfd.ini']); self.assertEqual(len(c['Modules']['Modules']),26); self.assertTrue(all(c['Modules']['Protocols'+m]=='M17' for m in c['Modules']['Modules']))
     def test_tc(self):

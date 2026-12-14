@@ -56,6 +56,8 @@ def scenario(urfd, checker, module, closed=False, private=False, mapped_tg9=Fals
                            data_dir=tmp, mmdvm_default_module=module, mmdvm_require_auth=private)
         config = Ini(interpolation=None)
         config.read_string(options['urfd.ini'])
+        # Exercise routing against the synthetic ID file without a network lookup.
+        config['DMR ID DB']['Mode'] = 'file'
         admin_port, ws_port = port(socket.SOCK_STREAM), port(socket.SOCK_STREAM)
         while ws_port == admin_port:
             ws_port = port(socket.SOCK_STREAM)
