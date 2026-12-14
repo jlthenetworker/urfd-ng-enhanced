@@ -25,7 +25,7 @@ PIN = 'ssh-ed25519 ' + base64.b64encode(b'\0\0\0\x0bssh-ed25519\0\0\0\x20' + b'k
 
 class FreshApprovedUpdatesTests(unittest.TestCase):
     def exercise(self, *, opt_in=True, confirm=True, invalid=False, provision_error=False,
-                 timer_enabled=False):
+                 timer_enabled=False, consent=False, timer_error=False):
         wizard = load_wizard()
         with patch.object(sys, 'path', [str(ROOT / 'installer'), *sys.path]):
             updater = import_module('approved_updates')
@@ -43,6 +43,8 @@ class FreshApprovedUpdatesTests(unittest.TestCase):
                     fields.update(LoadState='loaded', UnitFileState=state, FragmentPath=str(wizard.UNITDIR / unit))
                 return subprocess.CompletedProcess(args, 0, stdout=''.join(f'{k}={v}\n' for k, v in fields.items()))
             steps.append(args)
+            if timer_error and args[:2] == ('/usr/bin/systemctl', 'is-active'):
+                raise subprocess.CalledProcessError(1, args)
 
         def verify_key(*args, **kwargs):
             steps.append(('key', *args, kwargs['expected_fingerprint']))
@@ -72,7 +74,8 @@ class FreshApprovedUpdatesTests(unittest.TestCase):
                                 UNITDIR=dest/'units', fresh_updater=Mock(return_value=Mock(finish_fresh_enrollment=finish))), \
                     patch('sys.stdin', io.StringIO('INSTALL ON FRESH VM\n' if confirm else 'no\n')), \
                     patch('sys.stdout', io.StringIO()), patch.object(wizard, 'assert_fresh'), \
-                    patch.object(wizard, 'ensure_prerequisites', side_effect=lambda: steps.append('packages')), \
+                    patch.object(wizard, 'ensure_prerequisites',
+                                 side_effect=lambda *, approved_updates=False: steps.append(('packages', approved_updates))), \
                     patch.object(wizard, 'generate', return_value={'urfd.ini': ''}), \
                     patch.object(wizard.shutil, 'copytree'), patch.object(wizard.shutil, 'copyfile'), \
                     patch.object(wizard, 'write_new'), patch.object(Path, 'chmod'), \
@@ -85,8 +88,10 @@ class FreshApprovedUpdatesTests(unittest.TestCase):
                     patch.object(provisioning, 'preflight', side_effect=lambda _: steps.append('preflight')), \
                     patch.object(provisioning, 'provision', side_effect=provision), \
                     patch.object(maintenance, 'record', side_effect=record):
-                args = {'approved_update': POLICY} if opt_in else {}
-                if invalid or provision_error or timer_enabled:
+                args: dict = {'approved_update': POLICY} if opt_in else {}
+                if consent:
+                    args['enable_approved_update_timer'] = True
+                if invalid or provision_error or timer_enabled or timer_error:
                     message = 'fingerprint mismatch' if invalid else 'Reflector was installed'
                     with self.assertRaisesRegex(RuntimeError, message):
                         wizard.install({'protocols': ()}, **args)
@@ -98,17 +103,19 @@ class FreshApprovedUpdatesTests(unittest.TestCase):
 
     def test_explicit_verified_opt_in_provisions_after_manifest_and_enrolls_manual(self):
         steps = self.exercise()
-        self.assertLess(steps.index(('key', KEY, FINGERPRINT)), steps.index('packages'))
+        self.assertLess(steps.index(('key', KEY, FINGERPRINT)), steps.index(('packages', True)))
+        self.assertLess(steps.index(('packages', True)), steps.index('preflight'))
         self.assertLess(steps.index('preflight'), steps.index('manifest'))
         self.assertLess(steps.index('manifest'), steps.index('provision'))
         self.assertEqual(steps[-2], ('/usr/bin/systemctl', 'daemon-reload'))
         self.assertEqual(steps[-1], ('enrolled', REVISION, PIN, RECEIPT, False))
-        self.assertFalse(any(isinstance(s, tuple) and s[:2] in (
-            ('systemctl', 'enable'), ('systemctl', 'start')) and any('approved-update' in arg for arg in s)
+        self.assertFalse(any(isinstance(s, tuple) and len(s) >= 3 and Path(s[0]).name == 'systemctl'
+                             and s[1] in ('enable', 'start') and any('approved-update' in arg for arg in s)
                              for s in steps))
 
     def test_default_install_leaves_updater_untouched(self):
         steps = self.exercise(opt_in=False)
+        self.assertIn(('packages', False), steps)
         self.assertEqual(steps[-1], 'manifest')
         self.assertNotIn('preflight', steps)
         self.assertFalse(any(isinstance(s, tuple) and s[0] == 'key' for s in steps))
@@ -124,8 +131,50 @@ class FreshApprovedUpdatesTests(unittest.TestCase):
         self.assertEqual(steps[-2:], ['manifest', 'provision'])
 
     def test_unexpected_enabled_timer_prevents_enrollment(self):
-        steps = self.exercise(timer_enabled=True)
+        steps = self.exercise(timer_enabled=True, consent=True)
         self.assertEqual(steps[-1], ('/usr/bin/systemctl', 'daemon-reload'))
+
+    def test_timer_consent_starts_only_timer_after_manual_enrollment(self):
+        steps = self.exercise(consent=True)
+        timer = 'urf-approved-update.timer'
+        self.assertEqual(steps[-4:], [
+            ('enrolled', REVISION, PIN, RECEIPT, False),
+            ('/usr/bin/systemctl', 'enable', '--now', timer),
+            ('/usr/bin/systemctl', 'is-enabled', '--quiet', timer),
+            ('/usr/bin/systemctl', 'is-active', '--quiet', timer)])
+
+    def test_timer_verification_failure_disables_and_stops_only_timer(self):
+        steps = self.exercise(consent=True, timer_error=True)
+        self.assertEqual(steps[-1], ('/usr/bin/systemctl', 'disable', '--now', 'urf-approved-update.timer'))
+
+    def test_timer_flag_requires_fresh_install_with_all_policy_fields(self):
+        wizard = load_wizard()
+        flag = '--enable-approved-update-timer'
+        complete = ['--approved-update-installed', REVISION, '--approved-update-signing-key', str(KEY),
+                    '--approved-update-fingerprint', FINGERPRINT]
+        with patch.object(wizard, 'collect') as collect, patch('sys.stderr', io.StringIO()) as stderr:
+            for argv in ([flag], ['--install', flag], ['--resume-approved-update', flag, *complete]):
+                with self.subTest(argv=argv), self.assertRaises(SystemExit) as stopped:
+                    wizard.main(argv)
+                self.assertEqual(stopped.exception.code, 2)
+            self.assertIn('requires --install', stderr.getvalue())
+        collect.assert_not_called()
+
+    def test_timer_flag_reaches_snapshot_and_install(self):
+        wizard = load_wizard()
+        args = ['--install', '--enable-approved-update-timer', '--approved-update-installed', REVISION,
+                '--approved-update-signing-key', str(KEY), '--approved-update-fingerprint', FINGERPRINT]
+        options = {'callsign': 'URF123', 'modules': 'A', 'protocols': ()}
+        with patch.object(os, 'geteuid', return_value=0), patch('sys.stdin', io.StringIO()), \
+                patch('sys.stdout', io.StringIO()), patch.object(os, 'umask'), \
+                patch.object(wizard, 'run_approved_snapshot') as launch, patch.object(wizard, 'assert_fresh'), \
+                patch.object(wizard, 'collect', return_value=options), patch.object(wizard, 'install') as install:
+            launch.return_value = 0
+            wizard.main(args)
+            launch.assert_called_once_with(args, REVISION, KEY)
+            wizard.main(args, snapshot=True)
+            install.assert_called_once_with(options, None, admin_password_socket=None, approved_update=POLICY,
+                                            enable_approved_update_timer=True)
 
     def test_cli_requires_all_policy_fields_and_install_mode(self):
         wizard = load_wizard()
@@ -165,6 +214,7 @@ class FreshApprovedUpdatesTests(unittest.TestCase):
                 '    assert snapshot and VALUE == "committed"\n'
                 '    assert Path("setup.sh").read_bytes() == b"committed installer\\n"\n'
                 '    assert not Path("ignored.py").exists()\n'
+                '    assert sys.argv[1:3] == ["--install", "--enable-approved-update-timer"]\n'
                 '    assert Path(sys.argv[-1]).is_absolute()\n')
             (repo / '.gitignore').write_text('ignored.py\n')
             git('add', '--', 'setup.sh', '.gitignore', 'installer')
@@ -189,7 +239,8 @@ class FreshApprovedUpdatesTests(unittest.TestCase):
             with patch.object(wizard, 'ROOT', repo), patch.object(os, 'geteuid', return_value=0), \
                     patch.object(updater, 'trusted_parents'), \
                     patch.object(source_module, 'snapshot', partial(snapshot, parent=base)):
-                self.assertEqual(wizard.run_approved_snapshot(['--install'], revision, Path('publisher.pub')), 0)
+                self.assertEqual(wizard.run_approved_snapshot(['--install', '--enable-approved-update-timer'],
+                                                               revision, Path('publisher.pub')), 0)
 
     def test_partial_and_post_replace_failure_are_read_only_inspectable_and_resumable(self):
         with patch.object(sys, 'path', [str(ROOT / 'installer'), *sys.path]):
