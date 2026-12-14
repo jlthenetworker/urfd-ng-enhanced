@@ -126,7 +126,7 @@ def collect(mmdvm_default_module: str | None = None, mmdvm_require_auth: bool = 
             generate(**options)
             if 'MMDVM' in protocols and mmdvm_default_module is None:
                 # Keep existing stdin-driven installations compatible. Use the flag for scripted overrides.
-                chosen = modules[0]
+                chosen = 'D' if 'D' in modules else modules[0]
                 if sys.stdin.isatty():
                     while True:
                         reply = ask(f'Default module for new MMDVM hotspots ({modules} or none)', chosen)
@@ -582,7 +582,7 @@ def main(argv: list[str] | None = None, *, snapshot=False):
     action.add_argument('--resume-approved-update',action='store_true',help='resume interrupted fresh updater setup only')
     p.add_argument('--https',action='store_true',help='optional public HTTPS dashboard; requires DNS and certbot for install')
     p.add_argument('--public-radio',action='store_true',help='enable public IPv4 radio listeners; explicit external address required')
-    p.add_argument('--mmdvm-default-module',help='startup module for new hotspots, or none (default: first enabled module)')
+    p.add_argument('--mmdvm-default-module',help='startup module for new hotspots, or none (default: D if enabled, otherwise first entered module)')
     p.add_argument('--require-hotspot-passwords',action='store_true',help='require passwords on the incoming MMDVM listener')
     p.add_argument('--approved-update-installed',help='opt in with the exact full commit of this trusted checkout')
     p.add_argument('--approved-update-signing-key',type=Path,help='trusted publisher SSH public key file')

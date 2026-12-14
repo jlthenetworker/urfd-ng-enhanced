@@ -307,6 +307,11 @@ void CReflector::ReloadConfig(const std::string &configPath)
 		
         
         const auto &candidate = fresh.GetData();
+        if (BMListenerAutolinkRequiresRestart(candidate, savedConfig))
+        {
+            std::cerr << "Config reload refused: listener autolink changes require a full restart" << std::endl;
+            return;
+        }
         if (BMRequiresRestart(candidate, savedConfig))
         {
             std::cerr

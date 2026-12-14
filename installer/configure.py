@@ -27,7 +27,7 @@ def generate(callsign, url, modules='A', protocols=('M17',), bind='127.0.0.1', e
     if not protocols or len(set(protocols))!=len(protocols) or not set(protocols)<=PORTS.keys(): raise ValueError('Invalid protocols')
     if 'MMDVM' in protocols:
         if mmdvm_default_module is None:
-            mmdvm_default_module = configured_modules[0]
+            mmdvm_default_module = 'D' if 'D' in modules else configured_modules[0]
         if mmdvm_default_module != 'none' and (len(mmdvm_default_module) != 1 or mmdvm_default_module not in modules):
             raise ValueError('MMDVM default module must be one of the enabled modules or none')
     elif mmdvm_default_module is not None or mmdvm_require_auth:
@@ -53,6 +53,11 @@ def generate(callsign, url, modules='A', protocols=('M17',), bind='127.0.0.1', e
     for m in modules: sections['Modules'].update({'Description'+m:'Module '+m,'Protocols'+m:','.join(protocols)})
     for name,port in PORTS.items(): sections[name]={'Enable':str(name in protocols).lower(),'Port':port}
     sections['MMDVM'].update(RequireAuth=str(mmdvm_require_auth or 'MMDVM' not in protocols).lower(),DynamicTimeout=5)
+    if 'D' in modules:
+        for name in ('YSF', 'P25', 'NXDN'):
+            sections[name]['AutoLinkModule'] = 'D'
+        if 'MMDVM' not in protocols:
+            sections['MMDVM']['AutoLinkModule'] = 'D'
     if mmdvm_default_module is not None and mmdvm_default_module != 'none':
         sections['MMDVM']['AutoLinkModule'] = mmdvm_default_module
     sections['YSF'].update(DefaultRxFreq=439000000,DefaultTxFreq=439000000,EnableDGID='true')
@@ -75,7 +80,7 @@ def generate(callsign, url, modules='A', protocols=('M17',), bind='127.0.0.1', e
 
 def main():
     p=argparse.ArgumentParser(description=__doc__); p.add_argument('output',type=Path); p.add_argument('--callsign',required=True); p.add_argument('--url',required=True); p.add_argument('--modules',default='A'); p.add_argument('--protocols',default='M17'); p.add_argument('--bind',default='127.0.0.1'); p.add_argument('--external'); p.add_argument('--tc-modules',default=''); p.add_argument('--tc-bind',default='127.0.0.1'); p.add_argument('--tc-host',default='127.0.0.1'); p.add_argument('--sessions',type=int,default=0); p.add_argument('--data-dir',default='/usr/local/etc/urfd-ng'); p.add_argument('--p25-id',type=int); p.add_argument('--nxdn-id',type=int)
-    p.add_argument('--mmdvm-default-module', help='enabled module or none (default: first enabled module)')
+    p.add_argument('--mmdvm-default-module', help='enabled module or none (default: D if enabled, otherwise first entered module)')
     p.add_argument('--require-hotspot-passwords', dest='mmdvm_require_auth', action='store_true')
     kw=vars(p.parse_args()); output=kw.pop('output'); kw['protocols']=kw['protocols'].split(',')
     try: files=generate(**kw)

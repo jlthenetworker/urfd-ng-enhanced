@@ -2275,12 +2275,13 @@ function renderGeneralConfig(host, groups) {
                 key.scope='row';key.style.width='32%';key.style.overflowWrap='anywhere';key.textContent=fieldName;
                 var badge=document.createElement('small');badge.className='tag';
                 badge.textContent=setting.policy==='live'?(fieldName==='Allowed protocols'?'Reloads live':'Applies live'):
-                    setting.policy==='restart'?'Needs restart':'Read only';
+                    setting.policy==='save_restart'?'Saves to INI; restart manually':setting.policy==='restart'?'Needs restart':'Read only';
                 key.appendChild(document.createElement('br'));key.appendChild(badge);
                 value.style.whiteSpace='normal';value.style.overflowWrap='anywhere';
-                if(setting.policy==='live' || setting.policy==='restart') {
+                if(setting.policy==='live' || setting.policy==='restart' || setting.policy==='save_restart') {
                     var input=document.createElement('input');input.type='text';input.value=setting.value;input.style.width='95%';input.maxLength=200;
                     input.setAttribute('aria-label',setting.key);value.appendChild(input);
+                    if(setting.policy==='save_restart') { input.maxLength=1; input.placeholder='Not set'; }
                     var field={section:group.section,key:setting.key,policy:setting.policy,original:setting.value,input:input};cfgFields.push(field);
                     if(group.section==='Modules' && setting.key==='Modules') {
                         input.type='hidden';
@@ -2312,6 +2313,11 @@ async function editGeneralConfig(action) {
     var fields = cfgEditedFields();
     var live = fields.some(function(f) {return f.policy === 'live';});
     var restart = fields.some(function(f) {return f.policy === 'restart';});
+    var saveRestart = fields.some(function(f) {return f.policy === 'save_restart';});
+    if (action !== 'load' && action !== 'discard' && saveRestart && (live || restart || action === 'stage')) {
+        note.textContent = 'Save listener autolinks separately. Restart the reflector manually after saving.';
+        return;
+    }
     if (action !== 'discard' && action !== 'load' && !fields.length) { note.textContent = 'No changes to save.'; return; }
     if ((action === 'save' || action === 'apply') && live && restart) {
         note.textContent = 'Nothing saved. Save live changes and restart-required changes separately. Undo one kind of edit in the form and save again.';
@@ -2319,7 +2325,8 @@ async function editGeneralConfig(action) {
     }
     if (action === 'apply' && restart) { note.textContent = 'Restart-required changes must be staged separately.'; return; }
     if (action === 'save') action = restart ? 'stage' : 'apply';
-    if (action === 'apply' && fields.some(function(f) { return !cfgIsName(f); })) {
+    if (action === 'apply' && saveRestart && !confirm('Save listener autolinks? Restart the reflector manually to apply them.')) return;
+    if (action === 'apply' && !saveRestart && fields.some(function(f) { return !cfgIsName(f); })) {
         var warning = fields.some(function(f) {return f.section === 'Modules' && /^Protocols[A-Z]$/.test(f.key);}) ?
             ' Module permission changes may interrupt traffic on affected modules.' : '';
         if (!confirm('Save and request a live configuration reload?' + warning)) return;
@@ -2360,8 +2367,10 @@ async function editGeneralConfig(action) {
             fields.forEach(function(f,i) { f.original = changes[i].value; });
             cfgDraftMayBeStale = true;
             cfgSetBusy(true);
-            note.textContent = 'Saved; checking running settings…';
-            await cfgVerifyRunning(serial, changes, note);
+            if (!resp.restart_required) {
+                note.textContent = 'Saved; checking running settings…';
+                await cfgVerifyRunning(serial, changes, note);
+            }
         }
     } catch (e) {
         if (cfgCurrent(serial)) note.textContent = 'Request failed; refresh before retrying.';

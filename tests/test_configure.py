@@ -42,6 +42,26 @@ class ConfigTests(unittest.TestCase):
     def test_multimode(self):
         f=self.gen(protocols=('M17','P25','NXDN','YSF','MMDVM'),p25_id=123,nxdn_id=123); c=parse(f['urfd.ini']); self.assertEqual(c['MMDVM']['RequireAuth'],'false'); self.assertEqual(len(engine.endpoints(f['urfd.ini'].encode())[0]),7)
         self.assertEqual(c['MMDVM']['AutoLinkModule'],'A')
+    def test_listener_defaults_use_d_without_enabling_protocols(self):
+        listeners = ('YSF', 'P25', 'NXDN', 'MMDVM')
+        for protocols in (('M17',), listeners):
+            with self.subTest(protocols=protocols):
+                c = parse(self.gen(modules='AD', protocols=protocols, p25_id=123, nxdn_id=456)['urfd.ini'])
+                for name in listeners:
+                    self.assertEqual(c[name].get('AutoLinkModule'), 'D', name)
+                    self.assertEqual(c[name].getboolean('Enable'), name in protocols)
+
+    def test_listener_defaults_do_not_reference_missing_d(self):
+        c = parse(self.gen(modules='BZ', protocols=('YSF', 'P25', 'NXDN', 'MMDVM'), p25_id=123, nxdn_id=456)['urfd.ini'])
+        for name in ('YSF', 'P25', 'NXDN'):
+            self.assertNotIn('AutoLinkModule', c[name])
+        self.assertEqual(c['MMDVM']['AutoLinkModule'], 'B')
+
+    def test_d_does_not_override_explicit_hotspot_choice(self):
+        for explicit in ('A', 'none'):
+            c = parse(self.gen(modules='AD', protocols=('MMDVM',), mmdvm_default_module=explicit)['urfd.ini'])
+            self.assertEqual(c['MMDVM'].get('AutoLinkModule'), None if explicit == 'none' else explicit)
+
     def test_hotspot_module_choice_and_password_opt_in(self):
         c=parse(self.gen(modules='BZ',protocols=('M17','MMDVM'),mmdvm_default_module='Z',mmdvm_require_auth=True)['urfd.ini'])
         self.assertEqual(c['MMDVM']['AutoLinkModule'],'Z')
