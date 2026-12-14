@@ -185,7 +185,8 @@ static std::string save(const std::string &ini, const std::string &target, BMCli
                                 enabled, std::move(edits)).text;
 }
 
-static std::string add(const std::string &ini, const std::string &network, char module)
+static std::string add(const std::string &ini, const std::string &network, char module,
+                       const std::string &callsign = "N0BBB")
 {
     committed.clear();
     fixtureIni = ini;
@@ -193,7 +194,7 @@ static std::string add(const std::string &ini, const std::string &network, char 
     json cmd;
     cmd.fields = {{"create", "1"}, {"name", "MMDVMClient.new"}, {"revision", "fixture-revision"},
                   {"dmrid", "1234568"}, {"tg", "456"}, {"module", std::string(1, module)},
-                  {"network", network}, {"bridge_password", "synthetic-entry"}};
+                  {"network", network}, {"callsign", callsign}, {"bridge_password", "synthetic-entry"}};
     return BMConfigSave(cmd).text;
 }
 
@@ -341,6 +342,21 @@ int main(int argc, char **argv)
         reject(add(bm, "amcomm.network", 'A'), "Cross-network module conflict");
         assert(add(bm, "amcomm.network", 'B').empty());
     }
+    else if (test == "fresh-amcomm")
+    {
+        const std::string fresh = "[MMDVMClient]\nEnable = false\n";
+        assert(add(fresh, "amcomm.network", 'A').empty());
+        const auto sections = BMReadClientSections(committed);
+        const auto field = [&](const std::string &name, const std::string &key) {
+            return BMResolvedField(sections, name, key, BMInheritance::None);
+        };
+        assert(field(primary, "Callsign").empty());
+        assert(field("MMDVMClient.new", "Callsign") == "N0BBB");
+        assert(field("MMDVMClient.new", "MasterAddress") == "3103.amcomm.network");
+        assert(field("MMDVMClient.new", "MasterPort") == "62031");
+        reject(add(fresh, "amcomm.network", 'A', ""), "Invalid Callsign");
+        reject(add(fresh, "amcomm.network", 'A', "N0B\nBAD"), "Invalid Callsign");
+    }
     else if (test == "custom-isolation")
     {
         const auto custom = base + "Password = fixture-password\nNetwork = fixture-dmr\nTG123 = A,TS2\n";
@@ -400,7 +416,7 @@ int main(int argc, char **argv)
                            input=source, text=True, check=True, timeout=30)
             for scenario in ('target', 'dependents', 'password-rotation', 'network', 'frequency',
                              'effective-frequency', 'module-move-enable', 'legacy-module-overlap',
-                             'module-add', 'custom-isolation', 'legacy-known-host-custom-label',
+                             'module-add', 'fresh-amcomm', 'custom-isolation', 'legacy-known-host-custom-label',
                              'admin-enable-isolation', 'description'):
                 with self.subTest(scenario=scenario):
                     subprocess.run([executable, scenario], check=True, timeout=5, cwd=tmp)

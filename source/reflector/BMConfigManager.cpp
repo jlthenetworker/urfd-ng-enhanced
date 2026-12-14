@@ -1047,32 +1047,34 @@ json BMConfigSave(const json &cmd)
         requestedNetwork != "amcomm.network")
         return BMError("Unsupported DMR network");
 
-    std::string network = requestedNetwork, customMaster, customPort, customCallsign;
+    const bool ownMaster = custom || requestedNetwork == "amcomm.network";
+    const auto field = [&](const char *key) {
+        return cmd.contains(key) && cmd[key].is_string()
+            ? cmd.value(key, std::string()) : std::string();
+    };
+    std::string network = requestedNetwork, customMaster, customPort;
     if (custom)
     {
-        const auto field = [&](const char *key) {
-            return cmd.contains(key) && cmd[key].is_string()
-                ? cmd.value(key, std::string()) : std::string();
-        };
         network = MmdvmClientNetwork(field("custom_network"), "");
         static const std::regex identifier(R"([a-z0-9][a-z0-9._-]{0,127})");
         if (!std::regex_match(network, identifier) || network == "custom" || BMKnownMasterFamily(network))
             return BMError("Enter a non-preset network identifier (letters, digits, dots, hyphens or underscores)");
         customMaster = field("master_address");
         customPort = field("master_port");
-        customCallsign = field("callsign");
+
         if (const auto *error = BMClientValueError("MasterAddress", customMaster, {}))
             return BMError(std::string("Invalid MasterAddress: ") + error);
         if (const auto *error = BMClientValueError("MasterPort", customPort, {}))
             return BMError(std::string("Invalid MasterPort: ") + error);
-        if (const auto *error = BMClientValueError("Callsign", customCallsign, {}))
-            return BMError(std::string("Invalid Callsign: ") + error);
     }
 
     // Explicit credentials for connections with their own master. Reject INI delimiters.
-    std::string bridgePassword;
-    if (create && (custom || requestedNetwork == "amcomm.network"))
+    std::string bridgePassword, callsign;
+    if (ownMaster)
     {
+        callsign = field("callsign");
+        if (const auto *error = BMClientValueError("Callsign", callsign, {}))
+            return BMError(std::string("Invalid Callsign: ") + error);
         if (!cmd.contains("bridge_password") || !cmd["bridge_password"].is_string())
             return BMError(custom ? "Enter the master password for this connection" :
                                     "Enter the AmComm password for this connection");
@@ -1231,14 +1233,13 @@ json BMConfigSave(const json &cmd)
     output << "\n[" << name << "]\n"
            << "Instance = " << newSlot << "\n"
            << "Network = " << network << "\n";
-    if (custom || requestedNetwork == "amcomm.network")
+    if (ownMaster)
     {
         output << "MasterAddress = " << createMaster << "\n"
                << "MasterPort = " << (custom ? customPort : "62031") << "\n"
+               << "Callsign = " << callsign << "\n"
                << "Password = " << bridgePassword << "\n"
                << "BlockProtocols = MMDVMClient\n";
-        if (custom)
-            output << "Callsign = " << customCallsign << "\n";
     }
     output << "Enable = " << (enabled ? "true" : "false") << "\n"
            << "DmrId = " << id << "\n"
