@@ -852,6 +852,10 @@ else if (command == "config_reload")
     if (config.value("status", std::string()) != "ok")
         return config;
 
+    if (config.value("listener_autolink_restart_required", false))
+        return {{"status", "error"},
+            {"message", "Pending listener autolink changes require a full restart. Use Restart URFD-NG instead."}};
+
     if (config.value("restart_required", false))
         return {
             {"status", "error"},

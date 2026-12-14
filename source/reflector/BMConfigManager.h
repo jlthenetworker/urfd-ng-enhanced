@@ -12,6 +12,9 @@ nlohmann::json BMConfigSetDisabled(const nlohmann::json &cmd);
 bool BMRequiresRestart(
     const nlohmann::json &saved,
     const nlohmann::json &running);
+bool BMListenerAutolinkRequiresRestart(
+    const nlohmann::json &saved,
+    const nlohmann::json &running);
 
 std::mutex &BMConfigMutex();
 

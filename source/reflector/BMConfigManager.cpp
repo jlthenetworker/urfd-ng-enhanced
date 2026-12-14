@@ -52,7 +52,7 @@ static json BMOk(const std::string &message)
     };
 }
 static bool BMWriteFile(const std::string &path,
-                        const std::string &content)
+                        const std::string &content, const struct stat *metadata = nullptr)
 {
     int fd = open(path.c_str(),
                   O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
@@ -81,6 +81,10 @@ static bool BMWriteFile(const std::string &path,
 
         offset += static_cast<size_t>(n);
     }
+
+    if (ok && metadata && (fchown(fd, metadata->st_uid, metadata->st_gid) != 0 ||
+                          fchmod(fd, metadata->st_mode & 0777) != 0))
+        ok = false;
 
     if (fsync(fd) != 0)
         ok = false;
@@ -187,10 +191,12 @@ static bool BMReadFile(const std::string &path,
 }
 
 
+enum class BMCommitMode { legacy, listenerAutolink };
+
 static json BMCommitConfig(
     const std::string &path,
     const std::string &original,
-    const std::string &updated)
+    const std::string &updated, BMCommitMode mode = BMCommitMode::legacy)
 {
     if (original == updated)
         return BMOk("No configuration changes needed");
@@ -219,7 +225,7 @@ static json BMCommitConfig(
     const std::string backup =
         path + ".backup." + suffix;
 
-    if (!BMWriteFile(temp, updated))
+    if (!BMWriteFile(temp, updated, mode == BMCommitMode::listenerAutolink ? &st : nullptr))
         return BMError("Unable to write candidate configuration");
 
     if (!BMValidateFile(temp))
@@ -246,20 +252,45 @@ static json BMCommitConfig(
         return BMError("Unable to create configuration backup");
     }
 
+    // AdminSocket holds the shared host transaction lock across this save.
+    // Recheck after backup I/O to narrow the race with editors that ignore it;
+    // POSIX rename does not atomically compare and replace the destination.
+    if (mode == BMCommitMode::listenerAutolink)
+    {
+        struct stat latest {};
+        if (!BMReadFile(path, current) || current != original ||
+            lstat(path.c_str(), &latest) != 0 ||
+            latest.st_dev != st.st_dev || latest.st_ino != st.st_ino ||
+            latest.st_mode != st.st_mode || latest.st_uid != st.st_uid || latest.st_gid != st.st_gid ||
+            latest.st_ctim.tv_sec != st.st_ctim.tv_sec || latest.st_ctim.tv_nsec != st.st_ctim.tv_nsec)
+        {
+            unlink(temp.c_str());
+            unlink(backup.c_str());
+            return BMError("Configuration changed during editing. Refresh and try again");
+        }
+    }
+
     if (rename(temp.c_str(), path.c_str()) != 0)
     {
         unlink(temp.c_str());
         return BMError("Unable to replace configuration");
     }
 
-    int dirfd = open(
-        fs::path(path).parent_path().c_str(),
-        O_RDONLY | O_DIRECTORY);
-
+    const auto parent = fs::path(path).parent_path();
+    int dirfd = open(parent.empty() ? "." : parent.c_str(), O_RDONLY | O_DIRECTORY);
+    int syncStatus = -1;
     if (dirfd >= 0)
     {
-        fsync(dirfd);
+        do { syncStatus = fsync(dirfd); } while (syncStatus != 0 && errno == EINTR);
         close(dirfd);
+    }
+    if (syncStatus != 0 && mode == BMCommitMode::listenerAutolink)
+    {
+        auto result = BMError(std::string("Configuration replaced, but crash durability is uncertain: ") +
+            (dirfd < 0 ? "unable to open the parent directory." : "unable to sync the parent directory.") +
+            " Refresh saved settings and check the INI and backup before retrying or restarting. No restart was requested.");
+        result["durability_uncertain"] = true;
+        return result;
     }
 
     return BMOk(
@@ -1341,6 +1372,15 @@ bool BMRequiresRestart(
     return candidate != current;
 }
 
+bool BMListenerAutolinkRequiresRestart(const json &saved, const json &running)
+{
+    for (const auto *key : {&g_Keys.ysf.autolinkmod, &g_Keys.p25.autolinkmod,
+                            &g_Keys.nxdn.autolinkmod, &g_Keys.mmdvm.autolinkmod})
+        if (saved.value(*key, std::string()) != running.value(*key, std::string()))
+            return true;
+    return false;
+}
+
 json BMConfigList()
 {
     std::lock_guard<std::mutex> lock(bmConfigMutex);
@@ -1463,6 +1503,7 @@ json BMConfigList()
 {"restart_required",
     BMRequiresRestart(data, running)}
 ,
+        {"listener_autolink_restart_required", BMListenerAutolinkRequiresRestart(data, running)},
         {"revision", BMRevision(content)}
     };
 }
@@ -1705,6 +1746,16 @@ static json BMRunningModuleProtocols()
     return result;
 }
 
+static bool BMIsOptionalAutolinkListener(const std::string &section)
+{
+    return section == "P25" || section == "NXDN" || section == "MMDVM";
+}
+
+static bool BMIsListenerAutolink(const std::string &section, const std::string &key)
+{
+    return key == "AutoLinkModule" && (section == "YSF" || BMIsOptionalAutolinkListener(section));
+}
+
 json BMGeneralConfigList()
 {
     std::lock_guard<std::mutex> lock(bmConfigMutex);
@@ -1726,7 +1777,7 @@ json BMGeneralConfigList()
         {"DExtra", {"Enable", "Port"}},
         {"DPlus", {"Enable", "Port"}},
         {"G3", {"Enable"}},
-        {"MMDVM", {"Enable", "Port", "RequireAuth", "DynamicTimeout"}},
+        {"MMDVM", {"Enable", "Port", "RequireAuth", "DynamicTimeout", "AutoLinkModule"}},
         {"DMRPlus", {"Enable", "Port"}},
         {"M17", {"Enable", "Port", "Callsign"}},
         {"YSF", {"Enable", "Port", "AutoLinkModule", "EnableDGID", "DefaultTxFreq", "DefaultRxFreq", "RegistrationID", "RegistrationName", "RegistrationDescription"}},
@@ -1750,13 +1801,21 @@ json BMGeneralConfigList()
         {"YSF TX/RX DB", {"Mode", "RefreshMin"}}
     };
     std::map<std::string, std::map<std::string, std::string>> values;
+    for (const auto &group : allowed)
+        if (BMIsOptionalAutolinkListener(group.first))
+            values[group.first].emplace("AutoLinkModule", "");
     std::istringstream input(content);
     std::string line, section;
     while (std::getline(input, line))
     {
         auto text = BMTrim(line);
         if (text.empty() || text.front() == '#' || text.front() == ';') continue;
-        if (BMGeneralSectionName(text,section)) continue;
+        if (BMGeneralSectionName(text,section))
+        {
+            if (BMIsListenerAutolink(section,"AutoLinkModule"))
+                values[section].emplace("AutoLinkModule", "");
+            continue;
+        }
         auto eq = text.find('=');
         if (eq == std::string::npos) continue;
         auto key = BMTrim(text.substr(0, eq));
@@ -1797,9 +1856,11 @@ json BMGeneralConfigList()
 }
 
 // General configuration editing is deliberately allowlisted. Restart-only
-// changes never enter the active INI through this API.
+// drafts never enter the active INI through this API. Listener startup
+// modules can be saved directly, without requesting any reload or restart.
 static std::string BMGeneralPolicy(const std::string &section, const std::string &key)
 {
+    if (BMIsListenerAutolink(section,key)) return "save_restart";
     if (section == "MMDVM" && key == "DynamicTimeout") return "live";
     if (section == "Names" && (key == "Sponsor" || key == "Country")) return "restart";
     if (section == "Modules" && key == "Modules") return "restart";
@@ -1816,9 +1877,9 @@ static std::string BMGeneralPolicy(const std::string &section, const std::string
         {"Echo", {"Enable", "Module"}},
         {"M17", {"Callsign"}},
         {"MMDVM", {"RequireAuth"}},
-        {"YSF", {"AutoLinkModule", "EnableDGID", "DefaultTxFreq", "DefaultRxFreq", "RegistrationID", "RegistrationName", "RegistrationDescription"}},
-        {"P25", {"AutoLinkModule", "ReflectorID"}},
-        {"NXDN", {"AutoLinkModule", "ReflectorID"}},
+        {"YSF", {"EnableDGID", "DefaultTxFreq", "DefaultRxFreq", "RegistrationID", "RegistrationName", "RegistrationDescription"}},
+        {"P25", {"ReflectorID"}},
+        {"NXDN", {"ReflectorID"}},
         {"USRP", {"Enable", "RxPort", "TxPort", "Module"}},
         {"SvxReflector", {"Enable", "Port"}}, {"SVXServer", {"Enable", "Port"}},
         {"DCSClient", {"Enable"}}, {"DExtraClient", {"Enable"}}, {"DPlusClient", {"Enable"}}, {"YSFClient", {"Enable"}},
@@ -1960,6 +2021,19 @@ static json BMGeneralConfigEditLocked(const json &cmd)
         }
         restart |= BMGeneralPolicy(section,key) == "restart";
     }
+    const auto autolinks = std::count_if(edits.begin(), edits.end(), [](const auto &edit) {
+        return BMIsListenerAutolink(edit.first.first,edit.first.second);
+    });
+    if (autolinks) {
+        if (static_cast<size_t>(autolinks) != edits.size() || action == "stage")
+            return BMError("Save listener autolinks separately; restart the reflector after saving");
+        CConfigure saved;
+        if (saved.ReadData(path)) return BMError("Cannot parse saved configuration");
+        const auto modules = saved.GetString(g_Keys.modules.modules);
+        for (const auto &edit : edits)
+            if (modules.find(edit.second) == std::string::npos)
+                return BMError("AutoLinkModule must be an enabled module");
+    }
     // Module creation is restart-only. Removal is deliberately disabled until
     // all external mapping dependencies can be checked.
     std::string additions, removed;
@@ -2030,7 +2104,10 @@ static json BMGeneralConfigEditLocked(const json &cmd)
     }
     // Preserve every unmodified byte, including comments and line endings.
     std::map<std::pair<std::string,std::string>, unsigned> seen;
-    std::string updated, section, moduleEol;
+    struct ListenerHeader { unsigned count = 0; size_t end = 0; std::string eol; bool newline = false; };
+    std::map<std::string, ListenerHeader> listeners;
+    std::map<size_t, std::string, std::greater<size_t>> insertions;
+    std::string updated, section, moduleEol, newListenerSections;
     size_t moduleSections = 0, moduleHeaderEnd = std::string::npos;
     unsigned moduleMembershipKeys = 0;
     for (size_t pos = 0; pos < original.size();)
@@ -2042,6 +2119,14 @@ static json BMGeneralConfigEditLocked(const json &cmd)
         const auto text = BMTrim(line);
         if (BMGeneralSectionName(text,section))
         {
+            if (BMIsListenerAutolink(section,"AutoLinkModule"))
+            {
+                auto &header = listeners[section];
+                ++header.count;
+                header.end = updated.size() + line.size();
+                header.newline = nl != std::string::npos;
+                header.eol = line.size() > 1 && line[line.size()-2] == '\r' ? "\r\n" : "\n";
+            }
             if (section == "Modules")
             {
                 ++moduleSections;
@@ -2089,7 +2174,33 @@ static json BMGeneralConfigEditLocked(const json &cmd)
                 continue;
             }
         }
+        if (BMIsListenerAutolink(edit.first.first,edit.first.second))
+        {
+            const auto &listener = edit.first.first;
+            const auto &header = listeners[listener];
+            if (header.count == 0 && BMIsOptionalAutolinkListener(listener))
+            {
+                const std::string eol = original.find("\r\n") != std::string::npos ? "\r\n" : "\n";
+                newListenerSections += eol + "[" + listener + "]" + eol + "Enable = false" + eol +
+                    "AutoLinkModule = " + edit.second + eol;
+                continue;
+            }
+            if (header.count != 1) return BMError("Missing or duplicate listener section");
+            if (count == 0)
+            {
+                insertions[header.end] = (header.newline ? "" : header.eol) +
+                    "AutoLinkModule = " + edit.second + header.eol;
+                continue;
+            }
+        }
         if (count != 1) return BMError("Setting missing or duplicated; edit refused");
+    }
+    for (const auto &insertion : insertions) updated.insert(insertion.first,insertion.second);
+    if (!newListenerSections.empty())
+    {
+        if (!updated.empty() && updated.back() != '\n')
+            updated += newListenerSections.front() == '\r' ? "\r\n" : "\n";
+        updated += newListenerSections;
     }
     if (!missingDescriptions.empty()) updated.insert(moduleHeaderEnd,missingDescriptions);
     if (!additions.empty()) {
@@ -2150,6 +2261,21 @@ static json BMGeneralConfigEditLocked(const json &cmd)
     if (action == "apply" && restart) return BMError("Restart-required changes must be staged separately");
     if (action == "apply")
     {
+        if (autolinks)
+        {
+            auto result = BMCommitConfig(path,original,updated,BMCommitMode::listenerAutolink);
+            if (result.value("status",std::string()) != "ok")
+            {
+                if (result.value("durability_uncertain",false)) result["revision"] = BMRevision(updated);
+                return result;
+            }
+            if (original != updated)
+                result["message"] = "Saved and backed up. Restart the reflector to apply listener autolinks.";
+            result["revision"] = BMRevision(updated);
+            result["restart_required"] = true;
+            result["changes"] = preview;
+            return result;
+        }
         // Fail closed if any other saved configuration differs from the running snapshot.
         CConfigure saved;
         if (saved.ReadData(path)) return BMError("Cannot parse saved configuration");
@@ -2182,7 +2308,7 @@ static json BMGeneralConfigEditLocked(const json &cmd)
     std::string current;
     if (!BMReadFile(path,current) || current != original) return BMError("Configuration changed during validation");
     const auto candidateRevision = BMRevision(updated);
-    json result={{"status","ok"},{"restart_required",restart},{"revision",revision},
+    json result={{"status","ok"},{"restart_required",restart || autolinks != 0},{"revision",revision},
         {"candidate_revision",candidateRevision},{"changes",preview},
         {"message",action == "stage" ? "Draft saved separately; active INI unchanged" : "Candidate validated; active INI unchanged"}};
     if (action == "stage")
@@ -2273,7 +2399,7 @@ json BMGeneralBackups(const json &cmd)
         if (it->second.front()==v.second.front()) continue;
         const auto &section=v.first.first, &key=v.first.second, &value=v.second.front();
         if (!BMGeneralValue(section,key,value) || !BMGeneralValue(section,key,it->second.front()) || changes.size()>=64) {++skipped;continue;}
-        restart |= BMGeneralPolicy(section,key)=="restart";
+        restart |= BMGeneralPolicy(section,key)!="live";
         changes.push_back({{"section",section},{"key",key},{"value",value},{"current",it->second.front()}});
     }
     return {{"status","ok"},{"changes",changes},{"restart_required",restart},{"skipped",skipped},

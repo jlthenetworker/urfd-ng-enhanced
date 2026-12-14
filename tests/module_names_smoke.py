@@ -1,8 +1,11 @@
 """Native loopback tests for Admin module-name saves and explicit reloads."""
 import argparse
+import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
 import runpy
 import signal
 import socket
@@ -58,7 +61,7 @@ def check_draft_edits(admin, ini, draft, active):
     print('[PASS] Draft stage and discard require the current byte revision; stale edits leave disk unchanged', flush=True)
 
 
-def run(urfd):
+def run(urfd, save_faults=False):
     generate = runpy.run_path(str(ROOT / 'installer/configure.py'))['generate']
     with tempfile.TemporaryDirectory(prefix='urf-names-') as work:
         root = Path(work)
@@ -87,8 +90,14 @@ def run(urfd):
         ini.write_bytes(original)
         changes = [{'section': 'Modules', 'key': 'DescriptionA', 'value': 'Local Chat'}]
         log_path = root / 'reflector.log'
+        env = None
+        if save_faults:
+            fixture = root / 'autolink_save_faults.so'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
+                            str(ROOT / 'tests/autolink_save_faults.c'), '-o', str(fixture), '-ldl'], check=True)
+            env = dict(os.environ, LD_PRELOAD=str(fixture))
         with log_path.open('w+') as log:
-            service = subprocess.Popen([urfd, ini], cwd=root, stdout=log, stderr=subprocess.STDOUT)
+            service = subprocess.Popen([urfd, ini], cwd=root, stdout=log, stderr=subprocess.STDOUT, env=env)
             try:
                 deadline = time.monotonic() + 10
                 while True:
@@ -104,25 +113,53 @@ def run(urfd):
                 def admin(command, **fields):
                     return request(admin_port, cmd=command, token=login['token'], **fields)
 
-                def hup_with(contents):
-                    offset = log_path.stat().st_size
-                    ini.write_bytes(contents)
-                    service.send_signal(signal.SIGHUP)
+                def reload_output(offset):
                     deadline = time.monotonic() + 10
                     while time.monotonic() < deadline:
                         output = log_path.read_bytes()[offset:]
                         if b'Reload complete, resuming...' in output:
-                            assert b'GateKeeper: lists reloaded' in output, 'Explicit SIGHUP skipped the normal list reload'
-                            assert b'Configuration reloaded successfully' in output
-                            return
+                            return output
                         time.sleep(0.05)
                     raise AssertionError('Explicit SIGHUP did not complete')
+
+                def hup_output(contents):
+                    offset = log_path.stat().st_size
+                    ini.write_bytes(contents)
+                    service.send_signal(signal.SIGHUP)
+                    return reload_output(offset)
+
+                def hup_with(contents):
+                    output = hup_output(contents)
+                    assert b'GateKeeper: lists reloaded' in output, 'Explicit SIGHUP skipped the normal list reload'
+                    assert b'Configuration reloaded successfully' in output
 
                 hup_with(original.replace(b'DescriptionA = Module A', b'DescriptionA = Reloaded Chat'))
                 assert admin('general_config_list')['running_module_descriptions']['A'] == 'Reloaded Chat'
                 hup_with(original)
                 hup_with(original)
                 print('[PASS] Explicit SIGHUP runs full reload with changed and unchanged INI', flush=True)
+
+                failures = []
+                for section in ('YSF', 'P25', 'NXDN', 'MMDVM'):
+                    header = f'[{section}]\r\n'.encode()
+                    changed_ini = original.replace(header, header + b'AutoLinkModule = B\r\n')
+                    assert changed_ini != original
+                    changed_ini = changed_ini.replace(b'DescriptionA = Module A', b'DescriptionA = Must Not Publish')
+                    output = hup_output(changed_ini)
+                    if (b'listener autolink changes require a full restart' not in output or
+                            admin('general_config_list')['running_module_descriptions']['A'] != 'Module A'):
+                        failures.append(f'SIGHUP accepted or published {section} changes')
+                    hup_with(original)
+                    ini.write_bytes(changed_ini)
+                    offset = log_path.stat().st_size
+                    result = admin('config_reload')
+                    if result['status'] != 'error' or 'listener autolink' not in result['message']:
+                        failures.append(f'Admin did not refuse {section}: {result}')
+                    if result['status'] == 'ok':
+                        reload_output(offset)
+                    hup_with(original)
+                assert not failures, failures
+                print('[PASS] Admin reload and SIGHUP reject all four restart-only autolinks without publishing other changes', flush=True)
 
                 before = admin('general_config_list')
                 assert before['status'] == 'ok'
@@ -193,6 +230,9 @@ def run(urfd):
                 # Clear only the obsolete legacy fixture before exercising API-created drafts.
                 draft.unlink()
                 check_draft_edits(admin, ini, draft, expected_b)
+                check_listener_autolink(admin, ini, expected_b)
+                if save_faults:
+                    check_autolink_save_faults(admin, ini)
             finally:
                 service.terminate()
                 try:
@@ -203,7 +243,113 @@ def run(urfd):
                     raise
 
 
+def check_listener_autolink(admin, ini, original):
+    sections = ('YSF', 'P25', 'NXDN', 'MMDVM')
+    def fields():
+        state = admin('general_config_list')
+        return state['revision'], {g['section']: next((s['value'] for s in g['settings']
+            if s['key'] == 'AutoLinkModule'), None) for g in state['groups'] if g['section'] in sections}
+
+    def apply(value, groups=sections):
+        revision, _ = fields()
+        return admin('general_config_edit', action='apply', revision=revision, changes=[
+            {'section': section, 'key': 'AutoLinkModule', 'value': value} for section in groups])
+
+    assert fields()[1] == dict.fromkeys(sections, '')
+    assert apply('Z')['status'] == 'error' and ini.read_bytes() == original
+    assert apply('AA')['status'] == 'error' and ini.read_bytes() == original
+    before = ini.stat()
+    result = apply('B')
+    assert result['status'] == 'ok' and result['restart_required'], result
+    assert fields()[1] == dict.fromkeys(sections, 'B')
+    expected = original
+    for section in sections:
+        header = f'[{section}]\r\n'.encode()
+        expected = expected.replace(header, header + b'AutoLinkModule = B\r\n')
+    assert ini.read_bytes() == expected
+    after = ini.stat()
+    assert (after.st_uid, after.st_gid, after.st_mode) == (before.st_uid, before.st_gid, before.st_mode)
+    assert apply('A', ('YSF',))['status'] == 'ok'
+    assert fields()[1] == dict(dict.fromkeys(sections, 'B'), YSF='A')
+    print('[PASS] Four absent listener autolinks insert and round-trip; invalid destinations rejected', flush=True)
+
+    optional = ('P25', 'NXDN', 'MMDVM')
+    legacy = ini.read_bytes()
+    for section in optional:
+        legacy, count = re.subn(rb'(?m)^\[' + section.encode() + rb'\][^\n]*\n(?:[^\n]*\n)*?(?=^\[|\Z)', b'', legacy)
+        assert count == 1
+    ini.write_bytes(legacy)
+    assert fields()[1] == dict.fromkeys(optional, '') | {'YSF': 'A'}
+    result = apply('B', optional)
+    assert result['status'] == 'ok' and result['restart_required'], result
+    assert ini.read_bytes().startswith(legacy)
+    saved = Ini(interpolation=None)
+    saved.read(ini)
+    for section in optional:
+        assert dict(saved[section]) == {'Enable': 'false', 'AutoLinkModule': 'B'}
+    assert fields()[1] == dict.fromkeys(optional, 'B') | {'YSF': 'A'}
+    incomplete = re.sub(rb'(?m)^\[YSF\][^\n]*\n(?:[^\n]*\n)*?(?=^\[|\Z)', b'', ini.read_bytes())
+    ini.write_bytes(incomplete)
+    assert apply('B', ('YSF',))['status'] == 'error' and ini.read_bytes() == incomplete
+    print('[PASS] Omitted optional listeners stay disabled; missing required YSF section fails closed', flush=True)
+    ini.write_bytes(legacy)
+
+
+def check_autolink_save_faults(admin, ini):
+    original = ini.read_bytes()
+    expected = original.replace(b'AutoLinkModule = A\r\n', b'AutoLinkModule = B\r\n')
+    assert original != expected
+    def apply():
+        return admin('general_config_edit', action='apply', revision=hashlib.sha256(original).hexdigest(),
+                     changes=[{'section': 'YSF', 'key': 'AutoLinkModule', 'value': 'B'}])
+
+    backups = set(ini.parent.glob('urfd.ini.backup.*'))
+    with (ini.parent / 'urfd.ini.transaction.lock').open('rb') as transaction:
+        fcntl.flock(transaction, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert apply().get('code') == 'activation_busy'
+        assert ini.read_bytes() == original and set(ini.parent.glob('urfd.ini.backup.*')) == backups
+
+    external = ini.parent / '.external-edit'
+    external.touch(mode=0o600)
+    edited = original + b'\r\n# external edit\r\n'
+    external.write_bytes(edited)
+    result = apply()
+    assert not external.exists(), 'External edit did not run during backup sync'
+    assert result['status'] == 'error' and 'changed during editing' in result['message'], result
+    assert ini.read_bytes() == edited and set(ini.parent.glob('urfd.ini.backup.*')) == backups
+    assert not list(ini.parent.glob('urfd.ini.pending.*'))
+    ini.write_bytes(original)
+    print('[PASS] Host lock blocks the save; an external edit during backup sync survives', flush=True)
+
+    def apply_with_fault(fault):
+        marker = ini.parent / ('.fail-' + fault)
+        marker.touch()
+        try:
+            return apply()
+        finally:
+            marker.unlink()
+
+    backups = set(ini.parent.glob('urfd.ini.backup.*'))
+    assert apply_with_fault('file-sync')['status'] == 'error'
+    assert ini.read_bytes() == original and set(ini.parent.glob('urfd.ini.backup.*')) == backups
+    results = {}
+    for fault in ('directory-open', 'directory-sync'):
+        results[fault] = apply_with_fault(fault)
+        assert ini.read_bytes() == expected
+        updated = set(ini.parent.glob('urfd.ini.backup.*'))
+        backup, = updated - backups
+        assert backup.read_bytes() == original
+        backups = updated
+        ini.write_bytes(original)
+    for result in results.values():
+        assert result['status'] == 'error' and result.get('durability_uncertain') is True, results
+        assert result.get('revision') == hashlib.sha256(expected).hexdigest(), result
+        assert 'replaced' in result['message'] and 'durability' in result['message'], result
+    print('[PASS] Pre-rename file sync failure leaves INI untouched; post-rename directory failures report uncertain durability', flush=True)
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('urfd', type=Path)
-    run(parser.parse_args().urfd.resolve(strict=True))
+    parser.add_argument('--save-faults', action='store_true', help='inject Linux save faults (requires cc)')
+    args = parser.parse_args()
+    run(args.urfd.resolve(strict=True), args.save_faults)
