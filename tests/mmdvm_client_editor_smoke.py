@@ -78,6 +78,26 @@ def run(executable):
                 fields = dict(name='MMDVMClient', dmrid='1234567', tg='123', module='A', ts=2,
                               enabled=True, create=False, network='brandmeister.network')
                 original = ini.read_bytes()
+                amcomm_secret = 'SyntheticAmCommFixture'
+                amcomm = dict(name='MMDVMClient.AmComm', dmrid='123456704', tg='456', module='B', ts=2,
+                              enabled=False, create=True, network='amcomm.network', revision=before['revision'],
+                              bridge_password=amcomm_secret)
+                refused = admin('bm_save', callsign='', **amcomm)
+                assert refused['status'] == 'error' and 'Invalid Callsign' in refused['message']
+                assert ini.read_bytes() == original
+                added = admin('bm_save', callsign='N0BBB', **amcomm)
+                assert added['status'] == 'ok', added.get('message')
+                reread, primary = inspect()
+                row = next(c for c in reread['clients'] if c['name'] == amcomm['name'])
+                assert not primary['enabled'] and 'Callsign' in primary['missing_settings']
+                assert row['settings']['Callsign'] == 'N0BBB' and row['password_set']
+                assert row['network'] == 'amcomm.network' and not row['missing_settings']
+                assert amcomm_secret not in json.dumps((added, reread))
+                subprocess.run([checker, '-q', ini], check=True, capture_output=True, timeout=5)
+                print('[PASS] fresh installer INI: authenticated AmComm add and readback without a configured primary')
+                # Reset only the disposable fixture for the independent primary-edit cases below.
+                ini.write_bytes(original)
+                before, _ = inspect()
                 missing = admin('bm_save', revision=before['revision'], settings={}, **fields)
                 assert missing['status'] == 'error' and 'MasterAddress' in missing['message']
                 assert ini.read_bytes() == original

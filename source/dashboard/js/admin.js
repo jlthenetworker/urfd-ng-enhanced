@@ -1232,6 +1232,7 @@ function filterBMModules(initialUnmappedEdit) {
     if (!needsPassword || password.dataset.network !== networkKey) password.value = '';
     password.dataset.network = networkKey;
     display('bm-custom-fields', custom);
+    display('bm-callsign-row', needsPassword);
     display('bm-password-row', needsPassword);
     q('bm-password-label').textContent = custom ? 'Master password' : 'AmComm password';
     var name = val('bm-edit-name');
@@ -1387,7 +1388,8 @@ function addBMClient() {
 
     bmCreating = true;
     clearBMSecrets();
-    ['network', 'address', 'port', 'callsign'].forEach(function(field) {
+    setVal('bm-edit-callsign', '');
+    ['network', 'address', 'port'].forEach(function(field) {
         setVal('bm-custom-' + field, '');
     });
     loadBMSettings(null);
@@ -1484,13 +1486,17 @@ function saveBMClient() {
         data.custom_network = val('bm-custom-network').trim();
         data.master_address = val('bm-custom-address').trim();
         data.master_port = val('bm-custom-port').trim();
-        data.callsign = val('bm-custom-callsign').trim();
-        if (!data.custom_network || !data.master_address || !data.master_port || !data.callsign) {
-            alert('Enter the network identifier, master address, UDP port and hotspot callsign.');
+        if (!data.custom_network || !data.master_address || !data.master_port) {
+            alert('Enter the network identifier, master address and UDP port.');
             return;
         }
     }
     if (data.create && (data.network === 'amcomm.network' || data.network === 'custom')) {
+        data.callsign = val('bm-edit-callsign').trim();
+        if (!/^[A-Za-z0-9][A-Za-z0-9/-]{0,7}$/.test(data.callsign)) {
+            alert('Enter a hotspot callsign of up to 8 letters, digits, hyphens or slashes, starting with a letter or digit.');
+            return;
+        }
         var secret = val('bm-edit-password');
         if (!/^[\x21-\x7e]{1,128}$/.test(secret) || /[#;]/.test(secret)) {
             alert('Enter the ' + (data.network === 'custom' ? 'master' : 'AmComm') + ' password (no spaces, # or ;).');
@@ -2592,11 +2598,14 @@ var MARKUP = '' +
 '                    <tbody id="tc-table-body"><tr class="empty"><td colspan="7">Loading</td></tr></tbody></table></div>' +
 '            </section>' +
 "<section class=\"admin-sec\" id=\"sec-bm\">\n<header><h2>DMR Network Manager</h2></header>\n<p class=\"hint\">Configured MMDVMClient connections</p>\n<p class=\"hint\">Use only approved networks and configurations. BrandMeister prohibits hotspot/MMDVM reflector bridging. Use an approved bridge such as OpenBridge.</p>\n\n<div class=\"form-row\">\n<button class=\"btn primary\"\nonclick=\"URFAdmin.refreshBMManager()\">\nRefresh bridges\n</button> \n<button class=\"btn primary\"\nonclick=\"URFAdmin.addBMClient()\">Add client</button>\n</div>\n\n<div class=\"scroll\">\n<table class=\"t\">\n<thead>\n<tr>\n<th>Connector</th><th>Network / Master</th>\n<th>DMR ID</th>\n<th>Talkgroups / Modules</th>\n<th>Status</th><th>Actions</th>\n</tr>\n</thead>\n<tbody id=\"bm-manager-body\">\n<tr><td colspan=\"6\">Click Refresh bridges</td></tr>\n</tbody>\n</table>\n</div>\n\n<p class=\"hint\" id=\"bm-save-notice\"></p>\n\n<div id=\"bm-edit-panel\" style=\"display:none\">\n<h3>Client configuration</h3>\n\n<div class=\"form-row\">\n\n<label id=\"bm-edit-network-row\">DMR Network\n<select class=\"field\" id=\"bm-edit-network\" onchange=\"URFAdmin.filterBMModules()\">\n<option value=\"brandmeister.network\">BrandMeister</option>\n<option value=\"amcomm.network\">AmComm</option>\n<option value=\"custom\">Custom MMDVM network</option>\n</select>\n</label>\n<label>Client name\n<input class=\"field\" id=\"bm-edit-name\">\n</label>\n\n<label>DMR hotspot ID\n<input class=\"field\" id=\"bm-edit-id\">\n</label>\n</div>\n\n<div class=\"form-row\">\n<label id=\"bm-password-row\" style=\"display:none\"><span id=\"bm-password-label\">Master password</span>\n<input type=\"password\" autocomplete=\"new-password\" class=\"field\" id=\"bm-edit-password\" maxlength=\"128\">\n</label>\n<label>Talkgroup\n<input class=\"field\" id=\"bm-edit-tg\">\n<a id=\"bm-tg-directory\" target=\"_blank\"\nrel=\"noopener noreferrer\">Browse talkgroups</a>\n</label>\n\n<label>Module\n<select class=\"field\" id=\"bm-edit-module\" aria-describedby=\"bm-module-note\"></select>\n</label>\n\n<label>Timeslot\n<select class=\"field\" id=\"bm-edit-ts\">\n<option value=\"1\">TS1</option>\n<option value=\"2\">TS2</option>\n</select>\n</label>\n\n<label>\n<input type=\"checkbox\" id=\"bm-edit-enabled\">\nEnabled\n</label>\n</div>\n<p class=\"hint\" id=\"bm-module-note\" role=\"status\"></p>\n\n" +
+'<div id="bm-callsign-row" class="form-row" style="display:none">' +
+' <label>Hotspot callsign <input class="field" id="bm-edit-callsign" maxlength="8"></label>' +
+'</div>' +
 '<div id="bm-custom-fields" class="form-row" style="display:none">' +
 ' <label>Network identifier <input class="field" id="bm-custom-network" maxlength="128"></label>' +
 ' <label>Master address <input class="field" id="bm-custom-address" maxlength="253"></label>' +
 ' <label>Master UDP port <input class="field" id="bm-custom-port" inputmode="numeric" maxlength="5"></label>' +
-' <label>Hotspot callsign <input class="field" id="bm-custom-callsign" maxlength="8"></label>' +
+
 '</div>' +
 bmSettingsMarkup() +
 "<p class=\"hint\">A DMR ID, talkgroup and module are required even when disabled.</p>" +

@@ -450,11 +450,18 @@ def check_settings_drive_network_filter(browser):
         expect(network).to_be_hidden()
         expect(add_network.locator('option')).to_have_text(['BrandMeister', 'AmComm', 'Custom MMDVM network'])
         add_network.select_option('amcomm.network')
+        callsign = editor.get_by_label('Hotspot callsign', exact=True)
+        expect(callsign).to_be_visible()
+        expect(callsign).to_be_empty()
+        callsign.fill('N0BBB')
+        expect(editor.get_by_label('Master address', exact=True)).to_be_hidden()
         editor.locator('#bm-edit-tg').fill('678')
         add_password.fill('synthetic-discarded-add-password')
         add_network.select_option('brandmeister.network')
+        expect(callsign).to_be_hidden()
         add_network.select_option('amcomm.network')
         expect(add_password).to_have_value('')
+        callsign.fill('N0BBB')
         save.click()
         assert 'Enter the AmComm password' in dialogs[-1]
         assert page.evaluate('fixture.saves.length') == 1
@@ -465,7 +472,7 @@ def check_settings_drive_network_filter(browser):
         assert page.evaluate('fixture.saves[1]') == {
             'name': 'MMDVMClient.03', 'dmrid': '123456703', 'tg': '678', 'module': 'A',
             'ts': 2, 'enabled': True, 'create': True, 'network': 'amcomm.network',
-            'revision': 'fixture-revision', 'bridge_password': 'synthetic-new-add-password',
+            'revision': 'fixture-revision', 'bridge_password': 'synthetic-new-add-password', 'callsign': 'N0BBB',
         }
         # Both compatible modules have enabled mappings; expose a third for this add.
         page.evaluate("fixture.listState = {modules: 'ABC', compatible_modules: 'ABC'}")
