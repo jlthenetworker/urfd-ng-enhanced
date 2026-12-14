@@ -190,13 +190,14 @@ def check_worker_handoff(root, admin):
     offered = worker.poll(apply=True)
     assert offered['phase'] == 'available' and offered['candidate'] == candidate and offered['approval'] == approval
     assert native.calls == [], 'Manual mode applied without a confirmation'
-    assert admin(STATUS) == dict(status='ok', availability='ready', **offered)
+    assert admin(STATUS) == dict(status='ok', availability='ready', tag='urf-update-1', **offered)
     assert admin(REQUEST, candidate=candidate, approval=approval, confirmation='UPDATE') == dict(status='ok', queued=True)
     assert admin(STATUS)['availability'] == 'busy'
     approve_fixture(git, repo, 'urf-update-2', 'new synthetic approval for the same commit')
     replacement = git('rev-parse', 'refs/tags/urf-update-2')
     offered = worker.poll(apply=True)
     assert offered['phase'] == 'available' and offered['candidate'] == candidate and offered['approval'] == replacement
+    assert admin(STATUS) == dict(status='ok', availability='ready', tag='urf-update-2', **offered)
     assert not native.calls and not (root / STATE / 'request.json').exists()
     assert admin(REQUEST, candidate=candidate, approval=approval, confirmation='UPDATE')['code'] == 'update_candidate_changed'
     assert admin(REQUEST, candidate=candidate, approval=replacement, confirmation='UPDATE') == dict(status='ok', queued=True)
@@ -242,6 +243,19 @@ def exercise_native(urfd):
             private_write(status, json.dumps(good))
             actual = admin(STATUS)
             assert actual == ready, actual
+            sidecar = state / 'offer-tag.json'
+            label = dict(format=1, tag='urf-update-007', candidate=CANDIDATE,
+                         approval=APPROVAL, checked_at=good['checked_at'])
+            private_write(sidecar, json.dumps(label))
+            assert admin(STATUS) == dict(ready, tag='urf-update-007')
+            for change in (dict(approval=OTHER_APPROVAL), dict(candidate=INSTALLED),
+                           dict(checked_at=int(good['checked_at']) - 1), dict(tag='urf-update-7\n'),
+                           dict(tag='urf-update-' + '9' * 1024), dict(extra=True)):
+                private_write(sidecar, json.dumps(dict(label, **change)))
+                assert admin(STATUS) == ready
+            private_write(sidecar, '{"tag":"urf-update-99",' + json.dumps(label)[1:])
+            assert admin(STATUS) == ready
+            sidecar.unlink()
             print('[PASS] Authenticated native status, policy opt-in and public-field allowlist', flush=True)
 
             check_applying_lifetime(state, admin)

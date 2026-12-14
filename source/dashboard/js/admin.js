@@ -66,7 +66,8 @@ function showLogin() {
     stopRefresh();
     display('admin-content', false);
     display('admin-login', true);
-    q('software-update-login-note').textContent = softwareUpdateTarget ? 'Sign in to check the update result.' : '';
+    q('software-update-login-note').textContent = softwareUpdateTarget && !softwareUpdateTarget.dismissed
+        ? 'Sign in to check the update result.' : '';
 }
 
 function stopRefresh() { if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; } }
@@ -1656,22 +1657,26 @@ var softwareUpdateView = null, softwareUpdateWriting = false;
 var softwareUpdateTargetKey = 'urf-admin-update-target';
 var softwareUpdateTarget = loadSoftwareUpdateTarget();
 var softwareUpdateWarning = 'This update may take 10–15 minutes. Please be patient. The reflector will restart, and you’ll need to sign back in to Admin.';
-var queuedUpdateMessage = 'Update request queued. Waiting for a host progress report.';
+var queuedUpdateMessage = 'Waiting to update';
+var doNotRetryUpdate = 'No need to click Update again.';
 
 function resetSoftwareUpdate(message) {
     softwareUpdateView = null;
     if (!q('software-update-status')) return;
     q('software-update-status').textContent = message || 'Sign in to check software update status.';
     q('software-update-result').textContent = '';
+    q('software-update-details').textContent = '';
     syncSoftwareUpdate();
 }
 
 function syncSoftwareUpdate() {
-    var view = softwareUpdateView;
+    var view = softwareUpdateView, target = softwareUpdateTarget;
     q('software-update-refresh').disabled = !view || softwareUpdateWriting;
     q('software-update-request').disabled = !view || !view.offer || view.reading || softwareUpdateWriting;
-    q('software-update-dismiss').hidden = !softwareUpdateTarget;
-    q('software-update-dismiss').disabled = softwareUpdateWriting;
+    q('software-update-dismiss').hidden = !target || !!target.dismissed;
+    q('software-update-dismiss').disabled = softwareUpdateWriting || !view || !target || !!target.dismissed ||
+        (!view.unavailable && (!!view.active || !!target.offerTime));
+    q('software-update-dismiss-note').hidden = q('software-update-dismiss').disabled;
 }
 
 function updateSha(value) {
@@ -1683,7 +1688,9 @@ function loadSoftwareUpdateTarget() {
         var target = JSON.parse(sessionStorage.getItem(softwareUpdateTargetKey));
         if (target && updateSha(target.candidate) && updateSha(target.approval) &&
             typeof target.queued === 'boolean') {
-            return { candidate: target.candidate, approval: target.approval, queued: target.queued };
+            return { candidate: target.candidate, approval: target.approval, queued: target.queued,
+                offerTime: target.queued && Number.isSafeInteger(target.offerTime) && target.offerTime > 0
+                    ? target.offerTime : undefined, dismissed: target.dismissed === true };
         }
         sessionStorage.removeItem(softwareUpdateTargetKey);
     } catch (e) {}
@@ -1699,8 +1706,12 @@ function saveSoftwareUpdateTarget(target) {
 }
 
 function dismissSoftwareUpdateTarget() {
-    if (!softwareUpdateView || !softwareUpdateTarget || softwareUpdateWriting) return;
-    saveSoftwareUpdateTarget(null);
+    if (!softwareUpdateView || !softwareUpdateTarget || q('software-update-dismiss').disabled) return;
+    // Dismiss local progress, not the acknowledged request or its stale-offer fence.
+    if (softwareUpdateTarget.offerTime) {
+        softwareUpdateTarget.dismissed = true;
+        saveSoftwareUpdateTarget(softwareUpdateTarget);
+    } else saveSoftwareUpdateTarget(null);
     q('software-update-result').textContent = '';
     q('software-update-status').textContent = 'Checking software update status…';
     refreshSoftwareUpdate(true);
@@ -1708,11 +1719,13 @@ function dismissSoftwareUpdateTarget() {
 
 function renderSoftwareUpdate(view, reply) {
     var message = 'Software updates are unavailable. The host must opt in and report a recent update check.';
-    var result = q('software-update-result'), target = softwareUpdateTarget;
+    var result = q('software-update-result'), fence = softwareUpdateTarget;
+    var target = fence && !fence.dismissed ? fence : null;
+    var progress = '', details = '';
     var phases = {
         idle: 'No approved update is available.',
         available: 'Approved update available.',
-        applying: 'The host is applying the update.',
+        applying: 'Host is updating',
         interrupted: 'The update was interrupted or progress could not be verified. Inspect the host before reconciling.',
         updated: 'The host reports a completed update.',
         blocked: 'The host blocked the update.',
@@ -1728,33 +1741,47 @@ function renderSoftwareUpdate(view, reply) {
         (reply.candidate === '') === (reply.approval === '') &&
         (reply.phase !== 'available' || (reply.candidate && reply.candidate !== reply.installed)) &&
         Number.isSafeInteger(reply.checked_at) && reply.checked_at > 0) {
-        message = reply.phase === 'available' && reply.availability === 'busy'
-            ? 'An update request is pending or the host is busy.' : phases[reply.phase];
-        message += ' Installed revision: ' + reply.installed.slice(0, 12) + '.';
-        if (reply.candidate && reply.candidate !== reply.installed) message += ' Approved revision: ' + reply.candidate.slice(0, 12) + '.';
-        if (reply.phase === 'available') message += ' Signed approval: ' + reply.approval.slice(0, 12) + '.';
-        view.active = reply.phase === 'applying' || (reply.phase === 'available' && reply.availability === 'busy');
-        if (target) {
-            var matching = reply.candidate === target.candidate && reply.approval === target.approval;
-            var progress = '';
-            if (reply.installed === target.candidate) {
-                message += ' Requested revision is installed.';
-            } else {
-                message += ' Requested revision is not installed: ' + target.candidate.slice(0, 12) + '.';
-                if (!target.queued) progress = 'Queueing was not confirmed. Check host status before trying again.';
-                else if (matching && reply.phase === 'available' && view.active) progress = queuedUpdateMessage;
-            }
-            if (result.textContent !== progress) result.textContent = progress;
+        view.unavailable = false;
+        var available = reply.phase === 'available', busy = reply.availability === 'busy';
+        var ready = available && reply.mode === 'manual' && reply.availability === 'ready';
+        var matching = target && reply.candidate === target.candidate && reply.approval === target.approval;
+        var installed = target && reply.installed === target.candidate;
+        // The pre-request offer can still arrive after the ack. A newer check,
+        // different ready offer, or host outcome releases that fence.
+        var staleOffer = ready && fence && reply.candidate === fence.candidate && reply.approval === fence.approval &&
+            fence.offerTime && reply.checked_at <= fence.offerTime;
+        var waiting = !installed && matching && target.queued && target.offerTime && available && (busy || staleOffer);
+        var tag = available && typeof reply.tag === 'string' && reply.tag.length <= 1014 &&
+            /^urf-update-[0-9]+$/.test(reply.tag) ? reply.tag : '';
+        view.active = reply.phase === 'applying' || busy || staleOffer;
+        if (fence && fence.offerTime && ((ready && !staleOffer) || (target && (installed ||
+            (!available && reply.phase !== 'applying' && !busy && reply.checked_at >= fence.offerTime))))) {
+            delete fence.offerTime;
+            saveSoftwareUpdateTarget(target);
         }
-        if (reply.mode === 'automatic') message += ' Automatic updates are managed by the host.';
-        else if (reply.phase === 'available' && reply.availability !== 'busy') {
-            if (reply.availability === 'ready') view.offer = { candidate: reply.candidate, approval: reply.approval };
-            else message += ' Update requests are unavailable from Admin (read-only).';
+        message = waiting ? queuedUpdateMessage : staleOffer ? 'Waiting for a fresh host status report.' : available && busy
+            ? 'Host is busy. Wait for the next status check.' : tag ? 'Approved update available: ' + tag : phases[reply.phase];
+        if (waiting || reply.phase === 'applying') progress = doNotRetryUpdate;
+        else if (target && !installed && !target.queued) {
+            progress = 'Queueing was not confirmed. Check host status before trying again.';
         }
-    } else if (target || view.active) {
-        message = 'Current update progress is unavailable. Waiting for a host status report.';
-        result.textContent = '';
+        if (installed) progress = 'Requested revision is installed.';
+        else if (target && reply.phase === 'updated') progress = 'The completed update is not the one you requested.';
+        details = 'Installed revision: ' + reply.installed.slice(0, 12) + '.';
+        if (reply.candidate && reply.candidate !== reply.installed) details += ' Approved revision: ' + reply.candidate.slice(0, 12) + '.';
+        if (available) details += ' Signed approval: ' + reply.approval.slice(0, 12) + '.';
+        if (target && !matching && !installed) details += ' Tracked revision: ' + target.candidate.slice(0, 12) + '.';
+        if (!view.active) {
+            if (ready) view.offer = { candidate: reply.candidate, approval: reply.approval, checked_at: reply.checked_at, tag: tag };
+            else if (available && reply.mode === 'manual') details += ' Update requests are unavailable from Admin (read-only).';
+        }
+        if (reply.mode === 'automatic') details += ' Automatic updates are managed by the host.';
+    } else {
+        view.unavailable = true;
+        if (fence || view.active) message = 'Current update progress is unavailable. Waiting for a host status report.';
     }
+    if (result.textContent !== progress) result.textContent = progress;
+    if (q('software-update-details').textContent !== details) q('software-update-details').textContent = details;
     var status = q('software-update-status');
     if (status.textContent !== message) status.textContent = message;
     syncSoftwareUpdate();
@@ -1777,7 +1804,8 @@ async function requestSoftwareUpdate() {
     var view = softwareUpdateView;
     if (!view || !view.offer || view.reading || softwareUpdateWriting) return;
     var offer = view.offer;
-    if (!window.confirm('Queue approved update ' + offer.candidate + '?\n' +
+    if (!window.confirm('Queue approved update' + (offer.tag ? ' ' + offer.tag : '') + '?\n' +
+        'Approved revision: ' + offer.candidate + '\n' +
         'Signed approval: ' + offer.approval + '\n\n' +
         softwareUpdateWarning + '\nActive users will disconnect.')) return;
 
@@ -1797,6 +1825,7 @@ async function requestSoftwareUpdate() {
     if (softwareUpdateTarget === attempt) {
         if (queued) {
             attempt.queued = true;
+            attempt.offerTime = offer.checked_at;
             saveSoftwareUpdateTarget(attempt);
         } else if (reply && ['auth', 'update_invalid', 'update_unavailable', 'update_busy',
             'update_candidate_changed'].includes(reply.code)) {
@@ -1810,7 +1839,9 @@ async function requestSoftwareUpdate() {
     }
     if (reply && authLost(reply)) { setToken(''); showLogin(); return; }
     if (queued) {
-        q('software-update-result').textContent = queuedUpdateMessage;
+        view.active = true;
+        q('software-update-status').textContent = queuedUpdateMessage;
+        q('software-update-result').textContent = doNotRetryUpdate;
     } else {
         q('software-update-result').textContent = reply && reply.code === 'update_candidate_changed'
             ? 'The approved revision or signed approval changed. Check the new status before confirming another request.'
@@ -2796,11 +2827,13 @@ bmSettingsMarkup() +
 '                <header><h2>Maintenance</h2></header>' +
 '                <h3>Software update</h3>' +
 '                <p role="status" id="software-update-status">Checking software update status…</p>' +
+'                <small id="software-update-details"></small>' +
 '                <p class="hint">' + softwareUpdateWarning + ' Active users will disconnect.</p>' +
 '                <div class="form-row">' +
 '                    <button type="button" class="btn small" id="software-update-refresh" onclick="URFAdmin.refreshSoftwareUpdate(true)" disabled>Refresh update status</button>' +
 '                    <button type="button" class="btn danger" id="software-update-request" onclick="URFAdmin.requestSoftwareUpdate()" disabled>Update</button>' +
 '                    <button type="button" class="btn small" id="software-update-dismiss" onclick="URFAdmin.dismissSoftwareUpdateTarget()" hidden>Dismiss update tracking</button>' +
+'                    <small id="software-update-dismiss-note" hidden>Dismissal stops tracking in Admin; it does not cancel the host request.</small>' +
 '                </div>' +
 '                <p role="status" id="software-update-result"></p>' +
 "<h3>Reflector Maintenance</h3>\n<div class=\"form-row\">\n<button class=\"btn\"\nonclick=\"URFAdmin.reloadURFConfig()\">\nReload configuration\n</button>\n<button class=\"btn danger\"\nonclick=\"URFAdmin.restartURFService()\">\nRestart URFD-NG\n</button>\n</div>\n<p class=\"hint\">\nRestarting disconnects all reflector users.\n</p>\n" +

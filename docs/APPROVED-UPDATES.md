@@ -6,10 +6,14 @@ URFD-NG Enhanced can check GitHub for updates without pulling into your working 
 
 ## Choose when to update
 
-- **Manual:** The host checks for a signed update. In **Admin → Maintenance → Software update**, review the offered revision and choose **Update** when the reflector is idle. Confirm the restart warning before sending the request. The host rechecks the signature, the exact revision, and the signed tag you confirmed before it starts.
+- **Manual:** The host checks for a signed update. In **Admin → Maintenance → Software update**, review the signed release tag (for example, `urf-update-7`) and choose **Update** when the reflector is idle. The commit and signed approval IDs appear in the details. Older hosts may show the IDs without a tag. Confirm the restart warning before sending the request. The host rechecks the signature, the exact revision, and the signed tag you confirmed before it starts.
 - **Automatic:** The host installs a verified new revision at its next scheduled check, without a browser confirmation. Enable this only if interruptions during the timer's schedule are acceptable. The timer must be installed and enabled separately; neither mode turns itself on during a normal install.
 
-An update can disconnect everyone using the reflector and temporarily take the dashboard offline. A queued request is not proof that an update completed. After it reconnects, sign in again and check the update status and installed revision. Do not submit another request just because the connection dropped.
+An update can disconnect everyone using the reflector and temporarily take the dashboard offline. **Waiting to update** means Admin confirmed the request was queued; **Host is updating** means the host reports installation in progress. You do not need to click **Update** again. A busy host or lost reply alone does not confirm queueing. After reconnecting, sign in again and check the result. Do not submit another request just because the connection dropped.
+
+If progress is unavailable, **Dismiss update tracking** stops tracking in Admin without canceling the host request. It does not make **Update** available again; Admin needs a fresh, valid offer before you can request another update.
+
+A normal signed update does not upgrade the installed approved-update worker. Existing hosts with an older worker still show the generic **Approved update available** label and the revision and approval IDs. With a worker that reports the signed tag, Admin shows the tag exactly as signed (for example, `urf-update-007`). The label does not change the exact revision and approval required to queue or apply an update.
 
 ## What the updater preserves
 
