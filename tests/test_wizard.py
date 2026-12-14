@@ -13,6 +13,23 @@ def load_wizard():
         return import_module('wizard')
 
 class WizardTests(unittest.TestCase):
+    def test_updater_bootstrap_installs_only_missing_opt_in_packages(self):
+        wizard = load_wizard()
+        missing = ('bubblewrap', 'libseccomp2')
+
+        def query(args, **kwargs):
+            absent = args[-1] in missing
+            return subprocess.CompletedProcess(args, int(absent), '' if absent else 'installed')
+
+        with patch.object(wizard.subprocess, 'run', side_effect=query), \
+                patch.object(wizard, 'run') as run, patch.object(wizard.shutil, 'which', return_value=True), \
+                patch.object(wizard.Path, 'is_file', return_value=True):
+            wizard.ensure_prerequisites()
+            run.assert_not_called()
+            wizard.ensure_prerequisites(approved_updates=True)
+            self.assertEqual([call.args for call in run.call_args_list], [
+                ('/usr/bin/apt-get', 'update'), ('/usr/bin/apt-get', 'install', '-y', *missing)])
+
     def test_package_bootstrap_only_installs_missing_and_blocks_stock_nginx(self):
         wizard = load_wizard()
         for missing, fail in (((), False), (('build-essential',), False),
@@ -248,7 +265,7 @@ class WizardTests(unittest.TestCase):
                     raise RuntimeError('build intentionally stopped')
                 with patch('builtins.input', side_effect=confirm), patch('sys.stdin',io.StringIO()), \
                         patch.object(wizard,'assert_fresh'), \
-                        patch.object(wizard,'ensure_prerequisites',side_effect=lambda: steps.append('packages')), \
+                        patch.object(wizard,'ensure_prerequisites',side_effect=lambda **_: steps.append('packages')), \
                         patch.object(wizard.tls,'preflight'), patch.object(wizard,'generate',return_value={}), \
                         patch.object(wizard.tls,'ensure_certbot',side_effect=lambda run: steps.append('certbot')), \
                         patch.object(wizard.tempfile,'TemporaryDirectory',side_effect=stop_before_build):

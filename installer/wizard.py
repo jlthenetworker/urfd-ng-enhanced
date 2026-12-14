@@ -34,6 +34,7 @@ NGCONF = Path('/etc/urf-review-nginx.conf')
 UNITDIR = Path('/etc/systemd/system')
 UNITS = ('urfd-ng.service', 'urf-review-web.service', 'urf-config-supervisor.service')
 PKGS = 'build-essential nlohmann-json3-dev libcurl4-gnutls-dev libopus-dev libssl-dev libwebsockets-dev pkg-config python3 iproute2 nginx time'
+UPDATER_PKGS = 'bubblewrap libseccomp2 curl openssh-client util-linux'
 SERVICE_POLICY = Path('/usr/sbin/policy-rc.d')
 REFLECTOR_UNIT = '''[Unit]
 Description=Enhanced URF reflector (native review)
@@ -175,9 +176,10 @@ def assert_fresh():
     for port in (8080,10101,10102):
         with socket.socket() as sock: sock.bind(('127.0.0.1',port))
 
-def ensure_prerequisites():
+def ensure_prerequisites(*, approved_updates=False):
     missing = []
-    for package in PKGS.split():
+    packages = PKGS + (' ' + UPDATER_PKGS if approved_updates else '')
+    for package in packages.split():
         status = subprocess.run(['/usr/bin/dpkg-query', '-W', '-f=${db:Status-Status}', package],
                                 capture_output=True, text=True, timeout=10)
         if status.returncode != 0 or status.stdout != 'installed':
@@ -375,7 +377,24 @@ def enroll_fresh_updater(revision, pin, *, receipt=None, resume=False):
         check_updater_units(provisioning.UNITS, installed=True)
 
     fresh_updater().finish_fresh_enrollment(revision, pin, provision, receipt=receipt, resume=resume)
-    print('Approved updates enrolled in manual mode. The timer was not started or enabled.')
+
+
+def start_fresh_updater_timer():
+    timer = 'urf-approved-update.timer'
+    systemctl = '/usr/bin/systemctl'
+    try:
+        run(systemctl, 'enable', '--now', timer)
+        run(systemctl, 'is-enabled', '--quiet', timer)
+        run(systemctl, 'is-active', '--quiet', timer)
+    except (OSError, subprocess.SubprocessError) as exc:
+        try:
+            run(systemctl, 'disable', '--now', timer)
+        except (OSError, subprocess.SubprocessError):
+            cleanup = 'Could not stop and disable the timer; inspect its state on the host.'
+        else:
+            cleanup = 'Requested timer stop and disable; inspect the systemd error above.'
+        raise RuntimeError('Reflector was installed and manual enrollment completed, but timer activation failed. '
+                           + cleanup + ' Do not rerun the fresh installer.') from exc
 
 
 def run_approved_snapshot(args, revision, key):
@@ -399,7 +418,8 @@ def run_approved_snapshot(args, revision, key):
                               cwd=source, env=env).returncode
 
 
-def install(options, https=None, *, admin_password_socket=None, approved_update=None):
+def install(options, https=None, *, admin_password_socket=None, approved_update=None,
+            enable_approved_update_timer=False):
     enrollment = None
     assert_fresh()
     if https: tls.preflight(*https)
@@ -426,7 +446,7 @@ def install(options, https=None, *, admin_password_socket=None, approved_update=
     files = generate(**options, admin_password=password)
     del password
     assert_fresh()
-    ensure_prerequisites()
+    ensure_prerequisites(approved_updates=enrollment is not None)
     if enrollment is not None:
         import upgrade_provision as provisioning
         provisioning.preflight(ROOT)
@@ -527,6 +547,11 @@ def install(options, https=None, *, admin_password_socket=None, approved_update=
                                'The installer neither started nor enabled the timer. The policy may already exist. '
                                'Do not rerun the fresh installer; use ./setup.sh --approved-update-state. '
                                'Updater diagnostic: ' + str(exc)) from None
+        if enable_approved_update_timer:
+            start_fresh_updater_timer()
+            print('Approved updates enrolled in manual mode and the timer is active. Apply updates from Admin.')
+        else:
+            print('Approved updates enrolled in manual mode. The timer was not started or enabled.')
 
 def choose_setup_args() -> list[str] | None:
     choices = {
@@ -562,6 +587,8 @@ def main(argv: list[str] | None = None, *, snapshot=False):
     p.add_argument('--approved-update-installed',help='opt in with the exact full commit of this trusted checkout')
     p.add_argument('--approved-update-signing-key',type=Path,help='trusted publisher SSH public key file')
     p.add_argument('--approved-update-fingerprint',help='publisher SSH SHA256 fingerprint verified out of band')
+    p.add_argument('--enable-approved-update-timer', action='store_true',
+                   help='start and enable the updater timer after successful fresh manual enrollment (default: off)')
     p.add_argument('--output',type=Path,default=Path('private-install-preview'))
     p.add_argument('--admin-password-socket',help=argparse.SUPPRESS)
     args = sys.argv[1:] if argv is None else argv
@@ -573,6 +600,8 @@ def main(argv: list[str] | None = None, *, snapshot=False):
     a=p.parse_args(args)
     policy = (a.approved_update_installed, a.approved_update_signing_key, a.approved_update_fingerprint)
     opt_in = any(value is not None for value in policy)
+    if a.enable_approved_update_timer and not (a.install and all(policy)):
+        p.error('--enable-approved-update-timer requires --install and all three --approved-update-* inputs.')
     if ((opt_in and (not (a.install or a.resume_approved_update) or not all(policy)))
             or (a.resume_approved_update and not opt_in)):
         p.error('Provide all three --approved-update-* inputs with --install or --resume-approved-update.')
@@ -603,6 +632,7 @@ def main(argv: list[str] | None = None, *, snapshot=False):
         from approved_updates import public_key
         revision, key, fingerprint = policy
         enroll_fresh_updater(revision, public_key(key, expected_fingerprint=fingerprint), resume=True)
+        print('Approved updates enrolled in manual mode. The timer was not started or enabled.')
         return
     print('Prerequisite packages (fresh VM only): '+PKGS)
     if a.install:
@@ -632,10 +662,13 @@ def main(argv: list[str] | None = None, *, snapshot=False):
     print('Public radio listeners requested.' if a.public_radio else 'No public radio listeners.')
     print('No transcoder, directory registration, external bridges or activation.')
     if opt_in:
-        print('Approved updates: provision the trusted publisher and enroll manual mode; leave the timer off.')
+        print('Approved updater dependencies installed if missing: ' + UPDATER_PKGS)
+        print('Approved updates: provision the trusted publisher and enroll manual mode; ' + (
+            'enable and start the timer after enrollment.' if a.enable_approved_update_timer else 'leave the timer off.'))
     if a.install:
-        update_options = {'approved_update': policy} if opt_in else {}
-        install(options,https,admin_password_socket=a.admin_password_socket,**update_options)
+        install(options, https, admin_password_socket=a.admin_password_socket,
+                approved_update=policy if opt_in else None,
+                enable_approved_update_timer=a.enable_approved_update_timer)
     else:
         if ask('Create private preview files? (yes/no)','no').lower()=='yes':
             preview(options,a.output)

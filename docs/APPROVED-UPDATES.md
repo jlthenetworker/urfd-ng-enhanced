@@ -23,7 +23,7 @@ The trusted key is a software publisher key, not your dashboard password or an S
 
 ## Opt in during a fresh managed-nginx installation
 
-The normal fresh install does not provision or enroll the approved updater. On a disposable Ubuntu VM, install the updater prerequisites below first, then use a trusted, clean, root-owned checkout in a protected directory. The checkout must contain the exact reviewed revision you intend to install. From that checkout in a root login terminal, supply all three options and review the installer summary before confirming:
+The normal fresh install does not provision or enroll the approved updater. On a disposable Ubuntu VM with Python 3.12 or later and Git already installed, use a trusted, clean, root-owned checkout in a protected directory. The checkout must contain the exact reviewed revision you intend to install. From that checkout in a root login terminal, supply all three options and review the installer summary before confirming:
 
 ```sh
 ./setup.sh --install \
@@ -32,9 +32,13 @@ The normal fresh install does not provision or enroll the approved updater. On a
   --approved-update-fingerprint PUBLISHER_FINGERPRINT
 ```
 
-Use the full lowercase commit ID and an independently verified publisher fingerprint. The trusted launcher requires that commit at local `HEAD`; it verifies the Git objects and runs the installer, build, and provisioning from a private snapshot of those objects, not from the index or working tree. Ignored files and local changes are not installed. Setup only provisions and enrolls the updater after the reflector is healthy and its installation manifest is recorded. It enrolls **manual** mode and neither starts the worker nor enables the timer. Follow [Start checks after enrollment](#start-checks-after-enrollment) separately; Admin needs a recent successful check.
+Use the full lowercase commit ID and an independently verified publisher fingerprint. The trusted launcher requires that commit at local `HEAD`; it verifies the Git objects and runs the installer, build, and provisioning from a private snapshot of those objects, not from the index or working tree. Ignored files and local changes are not installed. After confirmation and publisher verification, setup installs missing updater packages (`bubblewrap`, `libseccomp2`, `curl`, `openssh-client`, and `util-linux`) from the host's configured APT repositories. It does not change AppArmor or namespace restrictions. If the host blocks the sandbox, stop and inspect the host policy; do not disable protections to make updates run.
+
+Setup provisions and enrolls the updater in **manual** mode only after the reflector is healthy and its installation manifest is recorded. To start checks without a separate host command, add `--enable-approved-update-timer` to the same `--install` command. The timer starts and is enabled for future boots only after successful enrollment. This schedules checks and processes confirmed Admin requests; it does **not** enable automatic installation. Wait for a successful check before using **Admin → Maintenance → Software update**. Without the separate flag, the timer stays off: follow [Start checks after enrollment](#start-checks-after-enrollment).
 
 If updater setup fails after the reflector was installed, **do not rerun `--install`**. A policy can already be present even when setup reported an error. From the trusted checkout in a root login terminal, run `./setup.sh --approved-update-state`. This reads local enrollment records without writing anything or contacting GitHub. It reports policy and status presence, whether the status agrees with the policy, and whether a fresh recovery record exists. It does not verify native software, units, or update availability.
+
+If only timer activation failed, manual enrollment is already complete and setup attempts to stop and disable the timer. Inspect the timer's systemd state and error before starting checks separately. `--resume-approved-update` does not accept the timer flag and is not a way to retry timer activation.
 
 If `fresh_recovery_record` is `true`, resolve the reported provisioning problem and retry with the same trusted checkout, revision, publisher key, and verified fingerprint:
 
