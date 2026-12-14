@@ -968,23 +968,46 @@ json BMConfigSave(const json &cmd)
     const auto requestedNetwork = create
         ? cmd.value("network", std::string("brandmeister.network")) : std::string();
 
-    if (create && requestedNetwork != "brandmeister.network" &&
+    const bool custom = create && requestedNetwork == "custom";
+    if (create && !custom && requestedNetwork != "brandmeister.network" &&
         requestedNetwork != "amcomm.network")
         return BMError("Unsupported DMR network");
 
-    // Do not ship a fixed network credential. Require an operator-supplied
-    // password for newly created AmComm connections. Reject INI delimiters.
+    std::string network = requestedNetwork, customMaster, customPort, customCallsign;
+    if (custom)
+    {
+        const auto field = [&](const char *key) {
+            return cmd.contains(key) && cmd[key].is_string()
+                ? cmd.value(key, std::string()) : std::string();
+        };
+        network = MmdvmClientNetwork(field("custom_network"), "");
+        static const std::regex identifier(R"([a-z0-9][a-z0-9._-]{0,127})");
+        if (!std::regex_match(network, identifier) || network == "custom" || BMKnownMasterFamily(network))
+            return BMError("Enter a non-preset network identifier (letters, digits, dots, hyphens or underscores)");
+        customMaster = field("master_address");
+        customPort = field("master_port");
+        customCallsign = field("callsign");
+        if (const auto *error = BMClientValueError("MasterAddress", customMaster, {}))
+            return BMError(std::string("Invalid MasterAddress: ") + error);
+        if (const auto *error = BMClientValueError("MasterPort", customPort, {}))
+            return BMError(std::string("Invalid MasterPort: ") + error);
+        if (const auto *error = BMClientValueError("Callsign", customCallsign, {}))
+            return BMError(std::string("Invalid Callsign: ") + error);
+    }
+
+    // Explicit credentials for connections with their own master. Reject INI delimiters.
     std::string bridgePassword;
-    if (create && requestedNetwork == "amcomm.network")
+    if (create && (custom || requestedNetwork == "amcomm.network"))
     {
         if (!cmd.contains("bridge_password") || !cmd["bridge_password"].is_string())
-            return BMError("Enter the AmComm password for this connection");
+            return BMError(custom ? "Enter the master password for this connection" :
+                                    "Enter the AmComm password for this connection");
         bridgePassword = cmd["bridge_password"].get<std::string>();
         if (bridgePassword.empty() || bridgePassword.size() > 128 ||
             !std::all_of(bridgePassword.begin(), bridgePassword.end(), [](unsigned char c) {
                 return c >= 33 && c <= 126 && c != '#' && c != ';';
             }))
-            return BMError("AmComm password must be 1-128 printable ASCII characters without spaces, # or ;");
+            return BMError("Master password must be 1-128 printable ASCII characters without spaces, # or ;");
     }
 
     if (!BMValidName(name) && (create || !MmdvmClientInstance(name)))
@@ -1054,12 +1077,12 @@ json BMConfigSave(const json &cmd)
         return BMSaveExistingClient(path, original, savedData, name, id, "TG" + tg, module[0], ts, enabled, std::move(edits));
 
     constexpr char amcommMaster[] = "3103.amcomm.network";
-    const auto createMaster = requestedNetwork == "amcomm.network" ? std::string(amcommMaster) :
+    const auto createMaster = custom ? customMaster : requestedNetwork == "amcomm.network" ? std::string(amcommMaster) :
         MmdvmClientNetwork(savedData.value(MmdvmClientKeys(1).address, std::string()), "");
-    if (BMMasterNetworkConflict(createMaster, requestedNetwork))
+    if (BMMasterNetworkConflict(createMaster, network))
         return BMError("Network must match the known master domain for the new client");
 
-    // Keep BrandMeister and AmComm on separate modules when adding clients.
+    // Custom adds use a module without any enabled outbound MMDVM mapping.
     if (enabled)
     {
         const auto primaryKeys = MmdvmClientKeys(1);
@@ -1068,7 +1091,7 @@ json BMConfigSave(const json &cmd)
         if (savedData.value(primaryKeys.txfreq, 0U) > BMMaxWireFrequency)
             return BMEffectiveFrequencyError("TxFreq");
 
-        const auto network = BMOverlapNetwork(createMaster, requestedNetwork);
+        const auto overlapNetwork = BMOverlapNetwork(createMaster, network);
         for (unsigned n = 1; n <= MMDVMCLI_MAX_INSTANCES; ++n)
         {
             const auto ck = MmdvmClientKeys(n);
@@ -1077,7 +1100,7 @@ json BMConfigSave(const json &cmd)
                 continue;
             const auto otherNetwork = BMOverlapNetwork(savedData.value(ck.address, std::string()),
                                                        savedData.value(ck.network, std::string()));
-            if (BMCrossNetwork(network, otherNetwork) && BMClientModules(savedData, n).count(module[0]))
+            if ((custom || BMCrossNetwork(overlapNetwork, otherNetwork)) && BMClientModules(savedData, n).count(module[0]))
                 return BMError("Cross-network module conflict: Module " + module +
                                " is already assigned to " + otherNetwork);
         }
@@ -1142,13 +1165,15 @@ json BMConfigSave(const json &cmd)
         return BMError("Primary client must already exist");
     output << "\n[" << name << "]\n"
            << "Instance = " << newSlot << "\n"
-           << "Network = " << requestedNetwork << "\n";
-    if (requestedNetwork == "amcomm.network")
+           << "Network = " << network << "\n";
+    if (custom || requestedNetwork == "amcomm.network")
     {
-        output << "MasterAddress = " << amcommMaster << "\n"
-               << "MasterPort = 62031\n"
+        output << "MasterAddress = " << createMaster << "\n"
+               << "MasterPort = " << (custom ? customPort : "62031") << "\n"
                << "Password = " << bridgePassword << "\n"
                << "BlockProtocols = MMDVMClient\n";
+        if (custom)
+            output << "Callsign = " << customCallsign << "\n";
     }
     output << "Enable = " << (enabled ? "true" : "false") << "\n"
            << "DmrId = " << id << "\n"

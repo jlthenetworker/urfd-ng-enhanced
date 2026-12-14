@@ -401,7 +401,7 @@ def check_settings_drive_network_filter(browser):
             client(network='brandmeister.network', master=synthetic_bm_master, settings={
                 'Network': 'amcomm.network', 'MasterAddress': synthetic_bm_master,
             }), synthetic_amcomm, synthetic_bm,
-        ])
+        ], compatible='AB')
         edit_client(manager, 'MMDVMClient.02')
         assert 'one static TG' in dialogs[-1]
 
@@ -444,7 +444,7 @@ def check_settings_drive_network_filter(browser):
         add_network = editor.locator('#bm-edit-network')
         add_password = editor.locator('#bm-edit-password')
         expect(network).to_be_hidden()
-        expect(add_network.locator('option')).to_have_text(['BrandMeister', 'AmComm'])
+        expect(add_network.locator('option')).to_have_text(['BrandMeister', 'AmComm', 'Custom MMDVM network'])
         add_network.select_option('amcomm.network')
         editor.locator('#bm-edit-tg').fill('678')
         add_password.fill('synthetic-discarded-add-password')
@@ -463,7 +463,30 @@ def check_settings_drive_network_filter(browser):
             'ts': 2, 'enabled': True, 'create': True, 'network': 'amcomm.network',
             'revision': 'fixture-revision', 'bridge_password': 'synthetic-new-add-password',
         }
-        print('[PASS] Network edits refilter modules; Add client keeps its own credential flow', flush=True)
+        # Both compatible modules have enabled mappings; expose a third for this add.
+        page.evaluate("fixture.listState = {modules: 'ABC', compatible_modules: 'ABC'}")
+        manager.get_by_role('button', name='Refresh bridges').click()
+        manager.get_by_role('button', name='Add client').click()
+        add_network.select_option('custom')
+        expect(editor.locator('#bm-edit-module option')).to_have_text(['Module C'])
+        expect(editor.locator('#bm-tg-directory')).to_be_hidden()
+        editor.locator('#bm-edit-tg').fill('789')
+        editor.get_by_label('Network identifier').fill('fixture-dmr')
+        editor.get_by_label('Master address').fill('master.example.test')
+        editor.get_by_label('Master UDP port').fill('62031')
+        editor.get_by_label('Hotspot callsign').fill('N0BBB')
+        add_password.fill('fixture-custom-secret')
+        save.click()
+        expect(editor).to_be_hidden()
+        expect(add_password).to_have_value('')
+        assert page.evaluate('fixture.saves[2]') == {
+            'name': 'MMDVMClient.03', 'dmrid': '123456703', 'tg': '789', 'module': 'C',
+            'ts': 2, 'enabled': True, 'create': True, 'network': 'custom',
+            'revision': 'fixture-revision', 'bridge_password': 'fixture-custom-secret',
+            'custom_network': 'fixture-dmr', 'master_address': 'master.example.test',
+            'master_port': '62031', 'callsign': 'N0BBB',
+        }
+        print('[PASS] Network edits refilter modules; presets and custom adds have separate credential flows', flush=True)
 
 
 def check_inherited_network_follows_master(browser):

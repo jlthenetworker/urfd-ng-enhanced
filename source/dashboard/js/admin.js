@@ -1200,12 +1200,20 @@ function editedBMNetwork() {
 function filterBMModules(initialUnmappedEdit) {
     var networkKey = editedBMNetwork();
     var network = standardBMNetwork(networkKey);
+    var custom = bmCreating && networkKey === 'custom';
+    var needsPassword = bmCreating && (custom || network === 'amcomm.network');
+    var password = q('bm-edit-password');
+    if (!needsPassword || password.dataset.network !== networkKey) password.value = '';
+    password.dataset.network = networkKey;
+    display('bm-custom-fields', custom);
+    display('bm-password-row', needsPassword);
+    q('bm-password-label').textContent = custom ? 'Master password' : 'AmComm password';
     var name = val('bm-edit-name');
     var current = val('bm-edit-module');
     var savedMapping = bmEditedClient && (bmEditedClient.talkgroups || [])[0];
     var savedModule = savedMapping ? String(savedMapping.mapping).split(',')[0] : '';
     var sameNetwork = bmEditedClient && networkKey === savedBMNetwork(bmEditedClient);
-    if (bmCreating && network !== 'amcomm.network') setVal('bm-edit-password', '');
+
 
     var keepDisabled = !!bmSavedSettings && !q('bm-edit-enabled').checked;
     var available = keepDisabled ? bmModules : bmCompatible.filter(function(m) {
@@ -1329,7 +1337,9 @@ function addBMClient() {
 
     bmCreating = true;
     clearBMSecrets();
-    display('bm-password-row', true);
+    ['network', 'address', 'port', 'callsign'].forEach(function(field) {
+        setVal('bm-custom-' + field, '');
+    });
     loadBMSettings(null);
     display('bm-edit-network-row', true);
 
@@ -1399,9 +1409,8 @@ function saveBMClient() {
         ts: parseInt(val('bm-edit-ts'), 10),
         enabled: q('bm-edit-enabled').checked,
         create: bmCreating,
-        // The legacy top-level field only accepts the two standard networks.
-        // The actual override for an existing client goes in settings.Network.
-        network: standardBMNetwork(editedBMNetwork()) || 'brandmeister.network',
+        // Existing clients send changed overrides in settings.Network.
+        network: bmCreating ? val('bm-edit-network') : standardBMNetwork(editedBMNetwork()) || 'brandmeister.network',
         revision: bmEditRevision
     };
 
@@ -1421,10 +1430,20 @@ function saveBMClient() {
         }
     }
 
-    if (data.create && data.network === 'amcomm.network') {
+    if (data.create && data.network === 'custom') {
+        data.custom_network = val('bm-custom-network').trim();
+        data.master_address = val('bm-custom-address').trim();
+        data.master_port = val('bm-custom-port').trim();
+        data.callsign = val('bm-custom-callsign').trim();
+        if (!data.custom_network || !data.master_address || !data.master_port || !data.callsign) {
+            alert('Enter the network identifier, master address, UDP port and hotspot callsign.');
+            return;
+        }
+    }
+    if (data.create && (data.network === 'amcomm.network' || data.network === 'custom')) {
         var secret = val('bm-edit-password');
         if (!/^[\x21-\x7e]{1,128}$/.test(secret) || /[#;]/.test(secret)) {
-            alert('Enter the AmComm password (no spaces, # or ;).');
+            alert('Enter the ' + (data.network === 'custom' ? 'master' : 'AmComm') + ' password (no spaces, # or ;).');
             return;
         }
         data.bridge_password = secret;
@@ -2522,7 +2541,13 @@ var MARKUP = '' +
 '                <div class="scroll"><table class="t"><thead><tr><th>Module</th><th>Connection</th><th>Stream</th><th>Codec</th><th>Packets</th><th>Mismatches</th><th>Round trip min / avg / max</th></tr></thead>' +
 '                    <tbody id="tc-table-body"><tr class="empty"><td colspan="7">Loading</td></tr></tbody></table></div>' +
 '            </section>' +
-"<section class=\"admin-sec\" id=\"sec-bm\">\n<header><h2>DMR Network Manager</h2></header>\n<p class=\"hint\">Configured MMDVMClient connections</p>\n<p class=\"hint\">Use only approved networks and configurations. BrandMeister prohibits hotspot/MMDVM reflector bridging. Use an approved bridge such as OpenBridge.</p>\n\n<div class=\"form-row\">\n<button class=\"btn primary\"\nonclick=\"URFAdmin.refreshBMManager()\">\nRefresh bridges\n</button> \n<button class=\"btn primary\"\nonclick=\"URFAdmin.addBMClient()\">Add client</button>\n</div>\n\n<div class=\"scroll\">\n<table class=\"t\">\n<thead>\n<tr>\n<th>Connector</th><th>Network / Master</th>\n<th>DMR ID</th>\n<th>Talkgroups / Modules</th>\n<th>Status</th><th>Actions</th>\n</tr>\n</thead>\n<tbody id=\"bm-manager-body\">\n<tr><td colspan=\"6\">Click Refresh bridges</td></tr>\n</tbody>\n</table>\n</div>\n\n<p class=\"hint\" id=\"bm-save-notice\"></p>\n\n<div id=\"bm-edit-panel\" style=\"display:none\">\n<h3>Client configuration</h3>\n\n<div class=\"form-row\">\n\n<label id=\"bm-edit-network-row\">DMR Network\n<select class=\"field\" id=\"bm-edit-network\" onchange=\"URFAdmin.filterBMModules()\">\n<option value=\"brandmeister.network\">BrandMeister</option>\n<option value=\"amcomm.network\">AmComm</option>\n</select>\n</label>\n<label>Client name\n<input class=\"field\" id=\"bm-edit-name\">\n</label>\n\n<label>DMR hotspot ID\n<input class=\"field\" id=\"bm-edit-id\">\n</label>\n</div>\n\n<div class=\"form-row\">\n<label id=\"bm-password-row\" style=\"display:none\">AmComm password (new AmComm clients only)\n<input type=\"password\" autocomplete=\"new-password\" class=\"field\" id=\"bm-edit-password\" maxlength=\"128\">\n</label>\n<label>Talkgroup\n<input class=\"field\" id=\"bm-edit-tg\">\n<a id=\"bm-tg-directory\" target=\"_blank\"\nrel=\"noopener noreferrer\">Browse talkgroups</a>\n</label>\n\n<label>Module\n<select class=\"field\" id=\"bm-edit-module\" aria-describedby=\"bm-module-note\"></select>\n</label>\n\n<label>Timeslot\n<select class=\"field\" id=\"bm-edit-ts\">\n<option value=\"1\">TS1</option>\n<option value=\"2\">TS2</option>\n</select>\n</label>\n\n<label>\n<input type=\"checkbox\" id=\"bm-edit-enabled\">\nEnabled\n</label>\n</div>\n<p class=\"hint\" id=\"bm-module-note\" role=\"status\"></p>\n\n" +
+"<section class=\"admin-sec\" id=\"sec-bm\">\n<header><h2>DMR Network Manager</h2></header>\n<p class=\"hint\">Configured MMDVMClient connections</p>\n<p class=\"hint\">Use only approved networks and configurations. BrandMeister prohibits hotspot/MMDVM reflector bridging. Use an approved bridge such as OpenBridge.</p>\n\n<div class=\"form-row\">\n<button class=\"btn primary\"\nonclick=\"URFAdmin.refreshBMManager()\">\nRefresh bridges\n</button> \n<button class=\"btn primary\"\nonclick=\"URFAdmin.addBMClient()\">Add client</button>\n</div>\n\n<div class=\"scroll\">\n<table class=\"t\">\n<thead>\n<tr>\n<th>Connector</th><th>Network / Master</th>\n<th>DMR ID</th>\n<th>Talkgroups / Modules</th>\n<th>Status</th><th>Actions</th>\n</tr>\n</thead>\n<tbody id=\"bm-manager-body\">\n<tr><td colspan=\"6\">Click Refresh bridges</td></tr>\n</tbody>\n</table>\n</div>\n\n<p class=\"hint\" id=\"bm-save-notice\"></p>\n\n<div id=\"bm-edit-panel\" style=\"display:none\">\n<h3>Client configuration</h3>\n\n<div class=\"form-row\">\n\n<label id=\"bm-edit-network-row\">DMR Network\n<select class=\"field\" id=\"bm-edit-network\" onchange=\"URFAdmin.filterBMModules()\">\n<option value=\"brandmeister.network\">BrandMeister</option>\n<option value=\"amcomm.network\">AmComm</option>\n<option value=\"custom\">Custom MMDVM network</option>\n</select>\n</label>\n<label>Client name\n<input class=\"field\" id=\"bm-edit-name\">\n</label>\n\n<label>DMR hotspot ID\n<input class=\"field\" id=\"bm-edit-id\">\n</label>\n</div>\n\n<div class=\"form-row\">\n<label id=\"bm-password-row\" style=\"display:none\"><span id=\"bm-password-label\">Master password</span>\n<input type=\"password\" autocomplete=\"new-password\" class=\"field\" id=\"bm-edit-password\" maxlength=\"128\">\n</label>\n<label>Talkgroup\n<input class=\"field\" id=\"bm-edit-tg\">\n<a id=\"bm-tg-directory\" target=\"_blank\"\nrel=\"noopener noreferrer\">Browse talkgroups</a>\n</label>\n\n<label>Module\n<select class=\"field\" id=\"bm-edit-module\" aria-describedby=\"bm-module-note\"></select>\n</label>\n\n<label>Timeslot\n<select class=\"field\" id=\"bm-edit-ts\">\n<option value=\"1\">TS1</option>\n<option value=\"2\">TS2</option>\n</select>\n</label>\n\n<label>\n<input type=\"checkbox\" id=\"bm-edit-enabled\">\nEnabled\n</label>\n</div>\n<p class=\"hint\" id=\"bm-module-note\" role=\"status\"></p>\n\n" +
+'<div id="bm-custom-fields" class="form-row" style="display:none">' +
+' <label>Network identifier <input class="field" id="bm-custom-network" maxlength="128"></label>' +
+' <label>Master address <input class="field" id="bm-custom-address" maxlength="253"></label>' +
+' <label>Master UDP port <input class="field" id="bm-custom-port" inputmode="numeric" maxlength="5"></label>' +
+' <label>Hotspot callsign <input class="field" id="bm-custom-callsign" maxlength="8"></label>' +
+'</div>' +
 bmSettingsMarkup() +
 "<p class=\"hint\">A DMR ID, talkgroup and module are required even when disabled.</p>" +
 "<p class=\"hint\">\nOne static talkgroup per client.\nCredentials remain on the server.\nThe module must permit MMDVMClient traffic when enabled.\nCross-codec audio requires transcoding.\n</p>\n\n<div class=\"form-row\">\n<button class=\"btn primary\" id=\"bm-edit-save\"\nonclick=\"URFAdmin.saveBMClient()\">Save &amp; Apply</button>\n\n<button class=\"btn\"\nonclick=\"URFAdmin.cancelBMEdit()\">Cancel</button>\n</div>\n</div>\n</section>" +
