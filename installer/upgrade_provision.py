@@ -7,7 +7,6 @@ import pwd
 import stat
 import subprocess
 import sys
-import tempfile
 
 import approved_update_identity as identity
 import approved_updates as updater
@@ -192,19 +191,30 @@ def _add_account(name):
 
 
 def _install(path, data):
-    # Publish complete bytes exclusively; never replace an occupied pathname.
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.updater-') as staged:
-        staged.write(data)
-        staged.flush()
-        os.fchown(staged.fileno(), _OWNER, _GROUP)
-        os.fchmod(staged.fileno(), 0o644)
-        os.fsync(staged.fileno())
+    # An unnamed inode leaves no extra path before publication and has exactly
+    # one link afterward, even if the process dies before closing the fd.
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
         try:
-            os.link(staged.name, path, follow_symlinks=False)
-        except FileExistsError:
-            if not _matches(path, data):
-                raise Refused(f'Updater file {path} changed during provisioning; inspect it and retry.') from None
-    updater.sync_directory(path.parent)
+            fd = os.open('.', os.O_TMPFILE | os.O_WRONLY, 0o600, dir_fd=directory)
+        except OSError as exc:
+            raise Refused(f'Cannot stage updater file in {path.parent}: {exc.strerror}. '
+                          'The destination must support Linux O_TMPFILE.') from None
+        with os.fdopen(fd, 'wb') as staged:
+            staged.write(data)
+            staged.flush()
+            os.fchown(fd, _OWNER, _GROUP)
+            os.fchmod(fd, 0o644)
+            os.fsync(fd)
+            try:
+                # dst_dir_fd selects linkat; follow only our own procfs fd.
+                os.link(f'/proc/self/fd/{fd}', path.name, dst_dir_fd=directory, follow_symlinks=True)
+            except FileExistsError:
+                if not _matches(path, data):
+                    raise Refused(f'Updater file {path} changed during provisioning; inspect it and retry.') from None
+        os.fsync(directory)
+    finally:
+        os.close(directory)
     if not _matches(path, data):
         raise Refused(f'Could not verify the new updater file {path}; inspect it before retrying.')
 
@@ -225,8 +235,6 @@ def provision(source: Path) -> None:
             except identity.Refused:
                 raise Refused(f'Cannot verify dedicated updater account {name}. Have an administrator '
                               'check both updater accounts; no helper files were written.') from None
-        if not absent:
-            return
         if not _check_directory(lib, optional=True):
             try:
                 lib.mkdir(mode=0o755)
@@ -237,6 +245,10 @@ def provision(source: Path) -> None:
         for path, data in absent:
             _check_directory(path.parent)
             _install(path, data)
+        # A prior process may have died after linking or mkdir but before
+        # syncing the parent. Persist matching entries before enrollment.
+        for directory in (lib, lib.parent, _INSTALL_ROOT / 'etc/systemd/system'):
+            updater.sync_directory(directory)
     except OSError as exc:
         raise Refused(f'Updater provisioning stopped: {exc.strerror}. Inspect {exc.filename or "the host"}; '
                       'some dedicated accounts or updater files may already have been created. '

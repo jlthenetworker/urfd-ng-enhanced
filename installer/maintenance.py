@@ -101,9 +101,14 @@ def manifest_bytes(hashes, files):
     data={'format':1,'files':{str(p):{'sha256':hashes[p],'mode':mode} for p,mode in files.items()}}
     return (json.dumps(data,sort_keys=True,indent=2)+'\n').encode()
 
-def record(files=None):
-    files=targets() if files is None else files
-    atomic(MANIFEST,manifest_bytes({p:digest(p) for p in files},files),0o600)
+def record(files=None, *, transaction=False):
+    with locked() if transaction else contextlib.nullcontext():
+        files=targets() if files is None else files
+        content=manifest_bytes({p:digest(p) for p in files},files)
+        atomic(MANIFEST,content,0o600)
+        if transaction:
+            fsync_dir(w.DATA)  # Persist the shared lock before it is required by recovery.
+        return hashlib.sha256(content).hexdigest()
 
 def manifest_hashes(raw_manifest, expected):
     data = json.loads(raw_manifest)
