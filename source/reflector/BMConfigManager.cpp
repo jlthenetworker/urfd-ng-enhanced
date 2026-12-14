@@ -596,6 +596,11 @@ static bool BMClientBlockList(const std::string &value, const json &data)
 // Return expectations rather than the input, even for a non-secret field.
 static const char *BMClientValueError(const std::string &key, const std::string &value, const json &data)
 {
+    // BrandMeister v2 keys are JWTs and can exceed the generic field limit.
+    if (key == "BrandMeisterApiKey")
+        return value.size() <= 4096 && std::all_of(value.begin(), value.end(), [](unsigned char c) {
+            return c >= 33 && c <= 126 && c != '#' && c != ';';
+        }) ? nullptr : "enter at most 4096 printable ASCII characters without spaces, # or ;";
     if (value.size() > 512 || BMIniTrim(value) != value ||
         std::any_of(value.begin(), value.end(), [](unsigned char c) {
             return c < 32 || c == 127 || c == '#' || c == ';';
@@ -663,9 +668,7 @@ static const char *BMClientValueError(const std::string &key, const std::string 
     if (key == "Password")
         return value.size() <= 128 && std::all_of(value.begin(), value.end(), [](unsigned char c) { return c <= 126; }) ?
             nullptr : "enter at most 128 printable ASCII characters";
-    if (key == "BrandMeisterApiKey")
-        return std::all_of(value.begin(), value.end(), [](unsigned char c) { return c >= 33 && c <= 126; }) ?
-            nullptr : "enter at most 512 printable ASCII characters without spaces";
+
     return "unsupported setting";
 }
 

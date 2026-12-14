@@ -61,7 +61,7 @@ struct json
 {
     std::map<std::string, std::string> fields;
     std::string itemKey, text;
-    std::vector<json> items;
+    std::vector<json> items, settings;
     template<class T> T value(const std::string &key, T fallback) const
     {
         const auto found = fields.find(key);
@@ -76,7 +76,13 @@ struct json
     bool is_object() const { return true; }
     size_t size() const { return items.size(); }
     void push_back(const std::string &value) { json item; item.text = value; items.push_back(item); }
-    json at(const std::string &key) const { json item; item.text = fields.at(key); return item; }
+    json at(const std::string &key) const
+    {
+        json item;
+        if (key == "settings") item.items = settings;
+        else item.text = fields.at(key);
+        return item;
+    }
     json operator[](const std::string &key) const { return at(key); }
     template<class T> T get() const { return text; }
     template<class T> T get_ref() const { return text; }
@@ -397,6 +403,33 @@ int main(int argc, char **argv)
         assert(BMConfigSetDisabled(cmd).text.empty());
         assert(committed.find("AdminDisabled = false\n") != std::string::npos);
     }
+    else if (test == "api-key")
+    {
+        const auto submit = [](const std::string &value) {
+            committed.clear();
+            fixtureIni = base;
+            fixtureData = parseFixture(base, primary, false, false);
+            json cmd, field;
+            cmd.fields = {{"name", primary}, {"revision", "fixture-revision"}, {"settings", ""},
+                          {"dmrid", "1234567"}, {"tg", "123"}, {"module", "A"}, {"ts", "2"}, {"enabled", "0"}};
+            field.itemKey = "BrandMeisterApiKey";
+            field.text = value;
+            cmd.settings.push_back(field);
+            return BMConfigSave(cmd).text;
+        };
+        const std::string token = "synthetic-header." + std::string(260, 'a') + "." + std::string(683, '_');
+        assert(submit(token).empty());
+        assert(committed.find("BrandMeisterApiKey = " + token + "\n") != std::string::npos);
+        assert(BMClientValueError("BrandMeisterApiKey", std::string(4096, 'x'), {}) == nullptr);
+        for (const auto &invalid : {std::string(4097, 'x'), token + "\r\n", token + "#x",
+                                    token + ";x", " " + token, token + " "})
+        {
+            const auto error = submit(invalid);
+            reject(error, "BrandMeisterApiKey");
+            assert(error.find(token) == std::string::npos && error.find(invalid) == std::string::npos);
+        }
+        assert(BMClientValueError("Password", std::string(129, 'x'), {}) != nullptr);
+    }
     else if (test == "description")
     {
         const std::string full = "Full repeater metadata!";
@@ -417,7 +450,7 @@ int main(int argc, char **argv)
             for scenario in ('target', 'dependents', 'password-rotation', 'network', 'frequency',
                              'effective-frequency', 'module-move-enable', 'legacy-module-overlap',
                              'module-add', 'fresh-amcomm', 'custom-isolation', 'legacy-known-host-custom-label',
-                             'admin-enable-isolation', 'description'):
+                             'admin-enable-isolation', 'description', 'api-key'):
                 with self.subTest(scenario=scenario):
                     subprocess.run([executable, scenario], check=True, timeout=5, cwd=tmp)
 
