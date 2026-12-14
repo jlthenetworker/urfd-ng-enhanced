@@ -149,7 +149,37 @@ def run(executable):
                 wrong_destination = admin('bm_save', revision=legacy['revision'], settings={
                     'Password': 'SyntheticReplacement'}, **fields)
                 assert wrong_destination['status'] == 'error' and ini.read_bytes() == legacy_bytes, 'Primary credential would be reused at a different destination'
+                custom_secret = 'SyntheticIndependentMaster'
+                custom = dict(name='MMDVMClient.Custom', dmrid='123456703', tg='123', ts=2,
+                              enabled=True, create=True, network='custom', custom_network='fixture-dmr',
+                              master_address='127.0.0.1', master_port=str(port(socket.SOCK_DGRAM)),
+                              callsign='N0BBB', bridge_password=custom_secret, revision=legacy['revision'])
+                unauthenticated = request(admin_port, cmd='bm_save', module='B', **custom)
+                assert unauthenticated['status'] == 'error' and ini.read_bytes() == legacy_bytes
+                overlap = admin('bm_save', module='A', **custom)
+                assert overlap['status'] == 'error' and 'Custom network module conflict' in overlap['message'], overlap
+                for key, value in [('custom_network', ''), ('custom_network', 'AmComm.Network'),
+                                   ('master_address', 'https://127.0.0.1'), ('master_port', '12'),
+                                   ('callsign', ''), ('bridge_password', ''),
+                                   ('bridge_password', custom_secret + '\nEnable=false')]:
+                    refused = admin('bm_save', module='B', **dict(custom, **{key: value}))
+                    assert refused['status'] == 'error' and custom_secret not in json.dumps(refused)
+                    assert ini.read_bytes() == legacy_bytes
+                saved_custom = admin('bm_save', module='B', **custom)
+                assert saved_custom['status'] == 'ok', saved_custom.get('message')
+                updated, _ = inspect()
+                row = next(c for c in updated['clients'] if c['name'] == custom['name'])
+                assert row['network'] == 'fixture-dmr' and row['password_set'] and not row['missing_settings']
+                for reply in (saved_custom, updated):
+                    assert custom_secret not in json.dumps(reply) and pw_marker not in json.dumps(reply)
+                saved_config.read(ini)
+                section = saved_config[custom['name']]
+                assert section['Password'] == custom_secret and section['MasterPort'] == custom['master_port']
+                assert section['MasterAddress'] == '127.0.0.1' and section['Callsign'] == 'N0BBB'
+                assert section['BlockProtocols'] == 'MMDVMClient' and section['TG123'] == 'B,TS2'
+                assert saved_config['MMDVMClient']['Password'] == pw_marker
                 print('[PASS] loopback Admin: setup, private persistence, redaction, stale/invalid saves, unchanged sibling')
+                print('[PASS] custom DMR client: authenticated save, overlap rejection, explicit endpoint and redacted password')
             finally:
                 service.terminate()
                 try:

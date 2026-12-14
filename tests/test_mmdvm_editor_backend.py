@@ -124,7 +124,8 @@ static json BMCommitConfig(const std::string &, const std::string &, const std::
 static bool BMValidName(const std::string &name) { return name == "MMDVMClient" || BMIsNamedClient(name); }
 static bool BMSectionName(const std::string &line, std::string &name) { return BMClientIniHeader(line, name); }
 static std::string BMTrim(const std::string &line) { return BMIniTrim(line); }
-''' + 'json BMConfigSave(' + between('json BMConfigSave(', 'static json BMClientSettings(') + r'''
+''' + 'json BMConfigSetDisabled(' + between('json BMConfigSetDisabled(', 'enum class BMInheritance') + \
+    'json BMConfigSave(' + between('json BMConfigSave(', 'static json BMClientSettings(') + r'''
 static const std::string primary = "MMDVMClient", named = "MMDVMClient.fixture";
 static const std::string base = "[MMDVMClient]\nEnable = false\nCallsign = N0AAA\n"
     "MasterAddress = old.example.invalid\nMasterPort = 062031\n";
@@ -340,6 +341,46 @@ int main(int argc, char **argv)
         reject(add(bm, "amcomm.network", 'A'), "Cross-network module conflict");
         assert(add(bm, "amcomm.network", 'B').empty());
     }
+    else if (test == "custom-isolation")
+    {
+        const auto custom = base + "Password = fixture-password\nNetwork = fixture-dmr\nTG123 = A,TS2\n";
+        const auto peer = sibling + "TG456 = B,TS2\n";
+        reject(save(custom + peer, named, {}, true, true, true, 'A'), "module conflict");
+        reject(save(custom + sibling + "TG456 = A,TS2\n", named, {}, true, false, true), "module conflict");
+        assert(save(custom + peer, named, {}, true, false, true, 'B').empty());
+        assert(save(custom + sibling + "TG456 = A,TS2\n", primary,
+                    {{"Description", "Legacy overlap"}}, true, true, true).empty());
+        reject(add(custom, "amcomm.network", 'A'), "module conflict");
+        assert(add(custom, "amcomm.network", 'B').empty());
+    }
+    else if (test == "legacy-known-host-custom-label")
+    {
+        const std::string legacy = "[MMDVMClient]\nEnable = true\nMasterAddress = fixture.brandmeister.network\n"
+            "MasterPort = 62031\nCallsign = N0AAA\nPassword = fixture-password\nNetwork = fixture-dmr\nTG123 = A,TS2\n";
+        const auto preset = sibling + "MasterAddress = relay.example.test\nNetwork = brandmeister.network\n";
+        reject(add(legacy, "brandmeister.network", 'A'), "Custom network module conflict");
+        assert(add(legacy, "brandmeister.network", 'B').empty());
+        assert(save(legacy + preset + "TG456 = A,TS2\n", primary,
+                    {{"Description", "Keep legacy mapping"}}, true, true, true).empty());
+    }
+    else if (test == "admin-enable-isolation")
+    {
+        fixtureIni = base + "Network = fixture-dmr\nTG123 = A,TS2\nAdminDisabled = true\n" +
+            sibling + "Network = amcomm.network\nTG456 = A,TS2\n";
+        fixtureData = parseFixture(fixtureIni, primary, true, true);
+        fixtureData.fields[MmdvmClientPrefix(1) + "AdminDisabled"] = "1";
+        json cmd;
+        cmd.fields = {{"name", primary}, {"disabled", "0"}};
+        committed.clear();
+        reject(BMConfigSetDisabled(cmd).text, "module conflict");
+        assert(committed.empty());
+        cmd.fields["disabled"] = "1";
+        assert(BMConfigSetDisabled(cmd).text.empty());
+        cmd.fields["disabled"] = "0";
+        fixtureData.fields[MmdvmClientKeys(2).enable] = "0";
+        assert(BMConfigSetDisabled(cmd).text.empty());
+        assert(committed.find("AdminDisabled = false\n") != std::string::npos);
+    }
     else if (test == "description")
     {
         const std::string full = "Full repeater metadata!";
@@ -359,7 +400,8 @@ int main(int argc, char **argv)
                            input=source, text=True, check=True, timeout=30)
             for scenario in ('target', 'dependents', 'password-rotation', 'network', 'frequency',
                              'effective-frequency', 'module-move-enable', 'legacy-module-overlap',
-                             'module-add', 'description'):
+                             'module-add', 'custom-isolation', 'legacy-known-host-custom-label',
+                             'admin-enable-isolation', 'description'):
                 with self.subTest(scenario=scenario):
                     subprocess.run([executable, scenario], check=True, timeout=5, cwd=tmp)
 
