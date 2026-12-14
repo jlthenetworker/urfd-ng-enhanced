@@ -225,7 +225,7 @@ def check_mmdvm_module_permissions(browser):
         page.evaluate('''() => fixture.clients.push({name: 'MMDVMClient.01', enabled: true,
             dmrid: 123456701, network: 'amcomm.network', talkgroups: [{tg: 123, mapping: 'A,TS2'}]})''')
         open_editor()
-        expect(notice).to_contain_text('mapped to the other DMR network')
+        expect(notice).to_contain_text('conflict with existing DMR network mappings')
         expect(save).to_be_disabled()
         network.select_option('amcomm.network')
         expect(select).to_have_value('A')
@@ -396,10 +396,10 @@ def check_settings_drive_network_filter(browser):
         synthetic_amcomm = client('MMDVMClient.01', dmrid=123456701, talkgroups=[{'tg': 456, 'mapping': 'A,TS2'}])
         synthetic_bm = client('MMDVMClient.02', dmrid=123456702, network='brandmeister.network',
                               talkgroups=[{'tg': 567, 'mapping': 'B,TS2'}, {'tg': 789, 'mapping': 'B,TS1'}])
-        synthetic_bm_master = 'synthetic.brandmeister.network'
+        neutral_master = 'relay.example.test'
         page, manager, dialogs = mount_editor(context, [
-            client(network='brandmeister.network', master=synthetic_bm_master, settings={
-                'Network': 'amcomm.network', 'MasterAddress': synthetic_bm_master,
+            client(network='brandmeister.network', master=neutral_master, settings={
+                'Network': 'amcomm.network', 'MasterAddress': neutral_master,
             }), synthetic_amcomm, synthetic_bm,
         ], compatible='AB')
         edit_client(manager, 'MMDVMClient.02')
@@ -421,14 +421,18 @@ def check_settings_drive_network_filter(browser):
         assert page.evaluate('fixture.saves') == []
         module.select_option('B')
         expect(save).to_be_enabled()
+        master.fill('3102.repeater.net')
         network.fill('')
         expect(modules).to_have_text(['Module B'])  # A known BrandMeister address can infer the network.
+        network.fill('amcomm.network')
+        expect(modules).to_have_text(['Module B'])  # A contradictory label cannot hide the known master.
+        network.fill('')
         master.fill('notbrandmeister.network')
         expect(modules).to_have_text(['No eligible modules'])
         expect(editor.get_by_role('link', name='Browse BrandMeister talkgroups')).to_be_hidden()
         expect(save).to_be_disabled()
         master.fill('synthetic.amcomm.network')
-        expect(modules).to_have_text(['No eligible modules'])  # Don't assume AmComm for arbitrary subdomains.
+        expect(modules).to_have_text(['Select an eligible module', 'Module A'])  # Match backend master-family recognition.
         network.fill('AMCOMM.NETWORK')
         expect(module).to_have_value('')
         expect(modules).to_have_text(['Select an eligible module', 'Module A'])
@@ -487,6 +491,65 @@ def check_settings_drive_network_filter(browser):
             'master_port': '62031', 'callsign': 'N0BBB',
         }
         print('[PASS] Network edits refilter modules; presets and custom adds have separate credential flows', flush=True)
+
+
+def check_custom_module_isolation(browser):
+    with browser.new_context() as context:
+        custom = client('MMDVMClient.fixture', network='fixture-dmr')
+        disabled = client(enabled=False, network='fixture-dmr')
+        _, manager, _ = mount_editor(context, [disabled, custom])
+        editor = manager.locator('#bm-edit-panel')
+        modules = editor.locator('#bm-edit-module option')
+        edit_client(manager)
+        expect(modules).to_have_text(['Module A', 'Module B'])
+        editor.get_by_label('Enabled', exact=True).check()
+        expect(modules).to_have_text(['Select an eligible module', 'Module B'])
+        expect(editor.get_by_role('button', name='Save & Apply')).to_be_disabled()
+        manager.get_by_role('button', name='Add client').click()
+        editor.locator('#bm-edit-network').select_option('amcomm.network')
+        expect(modules).to_have_text(['Module B'])
+        editor.get_by_label('Enabled', exact=True).uncheck()
+        expect(modules).to_have_text(['Module A', 'Module B'])
+        print('[PASS] Custom reservations match the enable and preset module choices', flush=True)
+
+
+def check_legacy_known_host_custom_label(browser):
+    with browser.new_context() as context:
+        master = 'fixture.brandmeister.network'
+        legacy = client(master=master, network='fixture-dmr', settings={
+            'MasterAddress': master, 'Network': 'fixture-dmr',
+        })
+        preset = client('MMDVMClient.Preset', network='brandmeister.network')
+        _, manager, _ = mount_editor(context, [legacy, preset])
+        editor = manager.locator('#bm-edit-panel')
+        edit_client(manager)
+        expect(editor.locator('#bm-edit-module')).to_have_value('A')
+        expect(editor.get_by_role('button', name='Save & Apply')).to_be_enabled()
+        manager.get_by_role('button', name='Add client').click()
+        editor.locator('#bm-edit-network').select_option('brandmeister.network')
+        expect(editor.locator('#bm-edit-module option')).to_have_text(['Module B'])
+
+
+def check_disabled_primary_network_edit(browser):
+    with browser.new_context() as context:
+        inherited = client('MMDVMClient.Inherited', master_override=False, network_override=False)
+        independent = client('MMDVMClient.Independent', master_override=True, network_override=True)
+        page, manager, _ = mount_editor(context, [client(enabled=False, settings={
+            'MasterAddress': 'relay.example.test', 'Network': 'amcomm.network',
+        }), inherited, independent])
+        edit_client(manager)
+        editor = manager.locator('#bm-edit-panel')
+        network = editor.get_by_label('Network', exact=True)
+        save = editor.get_by_role('button', name='Save & Apply')
+        expect(save).to_be_enabled()
+        network.fill('fixture-dmr')
+        expect(save).to_be_disabled()
+        expect(editor.locator('#bm-module-note')).to_contain_text('inheriting')
+        editor.locator('#bm-edit-module').select_option('B')
+        expect(save).to_be_disabled()
+        network.fill('amcomm.network')
+        expect(save).to_be_enabled()
+        assert page.evaluate('fixture.saves') == []
 
 
 def check_inherited_network_follows_master(browser):
@@ -652,4 +715,7 @@ def check_mmdvm_module_picker(browser):
 if __name__ == '__main__':
     with sync_playwright() as playwright:
         with playwright.chromium.launch(headless=True) as browser:
+            check_disabled_primary_network_edit(browser)
+            check_legacy_known_host_custom_label(browser)
+            check_custom_module_isolation(browser)
             check_mmdvm_module_picker(browser)

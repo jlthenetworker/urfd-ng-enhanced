@@ -157,7 +157,7 @@ def run(executable):
                 unauthenticated = request(admin_port, cmd='bm_save', module='B', **custom)
                 assert unauthenticated['status'] == 'error' and ini.read_bytes() == legacy_bytes
                 overlap = admin('bm_save', module='A', **custom)
-                assert overlap['status'] == 'error' and 'Cross-network' in overlap['message'], overlap
+                assert overlap['status'] == 'error' and 'Custom network module conflict' in overlap['message'], overlap
                 for key, value in [('custom_network', ''), ('custom_network', 'AmComm.Network'),
                                    ('master_address', 'https://127.0.0.1'), ('master_port', '12'),
                                    ('callsign', ''), ('bridge_password', ''),

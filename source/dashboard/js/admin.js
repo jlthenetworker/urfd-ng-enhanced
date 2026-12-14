@@ -1166,6 +1166,24 @@ function standardBMNetwork(network) {
     return network === 'brandmeister.network' || network === 'amcomm.network' ? network : '';
 }
 
+function bmOverlapNetwork(master, network) {
+    network = normalizeBMNetwork(network);
+    if (network && !standardBMNetwork(network)) return network;
+    var host = normalizeBMNetwork(master).replace(/\.$/, '');
+    if (host === 'brandmeister.network' || host.endsWith('.brandmeister.network') ||
+        /^310[234]\.repeater\.net$/.test(host)) return 'brandmeister.network';
+    if (host === 'amcomm.network' || host.endsWith('.amcomm.network')) return 'amcomm.network';
+    return network || bmNetworkFromMaster(normalizeBMNetwork(master));
+}
+
+function savedBMConfiguredNetwork(client) {
+    return client.settings && typeof client.settings.Network === 'string' ? client.settings.Network : client.network;
+}
+
+function savedBMOverlapNetwork(client) {
+    return bmOverlapNetwork((client.settings || {}).MasterAddress || client.master, savedBMConfiguredNetwork(client));
+}
+
 function bmNetworkFromMaster(master) {
     return master.endsWith('.brandmeister.network') ? 'brandmeister.network' : master;
 }
@@ -1197,6 +1215,14 @@ function editedBMNetwork() {
     return bmNetworkFromMaster(normalizeBMNetwork(address));
 }
 
+function newBMModuleConflict(before, after, oldOther, other) {
+    var preset = standardBMNetwork(after);
+    if (preset && preset === standardBMNetwork(other)) return false;
+    if (before === after && oldOther === other) return false;
+    return !(preset && standardBMNetwork(other) && standardBMNetwork(before) &&
+        standardBMNetwork(oldOther) && before !== oldOther);
+}
+
 function filterBMModules(initialUnmappedEdit) {
     var networkKey = editedBMNetwork();
     var network = standardBMNetwork(networkKey);
@@ -1212,22 +1238,44 @@ function filterBMModules(initialUnmappedEdit) {
     var current = val('bm-edit-module');
     var savedMapping = bmEditedClient && (bmEditedClient.talkgroups || [])[0];
     var savedModule = savedMapping ? String(savedMapping.mapping).split(',')[0] : '';
-    var sameNetwork = bmEditedClient && networkKey === savedBMNetwork(bmEditedClient);
-
-
-    var keepDisabled = !!bmSavedSettings && !q('bm-edit-enabled').checked;
+    var beforeNetwork = bmEditedClient ? savedBMOverlapNetwork(bmEditedClient) : '';
+    var address = bmSavedSettings ? val('bm-setting-MasterAddress') : '';
+    var configured = bmSavedSettings ? val('bm-setting-Network') : '';
+    if (bmSavedSettings && inheritsBMNetwork(address)) {
+        var primary = bmClients.find(function(c) { return c.name === 'MMDVMClient'; });
+        if (primary) {
+            if (!address) address = (primary.settings || {}).MasterAddress || primary.master;
+            if (!normalizeBMNetwork(configured)) configured = savedBMConfiguredNetwork(primary);
+        }
+    }
+    var overlapNetwork = bmSavedSettings ? bmOverlapNetwork(address, configured) : bmEditedClient ? beforeNetwork : networkKey;
+    var overlapPreset = standardBMNetwork(overlapNetwork);
+    var peers = bmClients.filter(function(c) { return c.name !== name && c.enabled; }).map(function(c) {
+        var before = savedBMOverlapNetwork(c);
+        var after = before;
+        if (bmSavedSettings && name === 'MMDVMClient' && c.master_override === false) {
+            after = bmOverlapNetwork(address, c.network_override === true ? savedBMConfiguredNetwork(c) : configured);
+        }
+        return {before: before, after: after, modules: (c.talkgroups || []).map(function(t) {
+            return String(t.mapping).split(',')[0];
+        })};
+    });
+    // A primary edit can introduce a conflict between two other clients,
+    // regardless of whether the primary itself uses a module.
+    var dependentConflict = peers.some(function(a, i) {
+        return peers.slice(i + 1).some(function(b) {
+            return newBMModuleConflict(a.before, a.after, b.before, b.after) &&
+                a.modules.some(function(m) { return b.modules.indexOf(m) >= 0; });
+        });
+    });
+    var keepSaved = bmEditedClient && bmEditedClient.enabled;
+    var keepDisabled = !q('bm-edit-enabled').checked;
     var available = keepDisabled ? bmModules : bmCompatible.filter(function(m) {
-        return !bmClients.some(function(c) {
-            if (c.name === name || !c.enabled) return false;
-            var otherNetwork = standardBMNetwork(normalizeBMNetwork((c.settings && c.settings.Network) || c.network));
-            if (network && otherNetwork === network) return false;
-            // Don't discard the saved mapping just because the filter can't
-            // identify one of the networks. The backend still validates it.
-            if (sameNetwork && m === savedModule && (!network || !otherNetwork)) return false;
-
-            return (c.talkgroups || []).some(function(t) {
-                return String(t.mapping).split(',')[0] === m;
-            });
+        return !peers.some(function(c) {
+            if (overlapPreset && standardBMNetwork(c.after) === overlapPreset) return false;
+            // Keep existing enabled overlaps, but don't grandfather a disabled row.
+            if (keepSaved && m === savedModule && !newBMModuleConflict(beforeNetwork, overlapNetwork, c.before, c.after)) return false;
+            return c.modules.indexOf(m) >= 0;
         });
     });
 
@@ -1241,9 +1289,11 @@ function filterBMModules(initialUnmappedEdit) {
     else if (needsChoice) options.unshift(['', 'Select an eligible module']);
     fillSelect('bm-edit-module', options);
     q('bm-edit-module').disabled = !hasModule;
-    q('bm-edit-save').disabled = !hasModule || needsChoice;
-    q('bm-module-note').textContent = hasModule ? '' : bmCompatible.length
-        ? (network ? 'All eligible modules are mapped to the other DMR network.' : 'All eligible modules already have DMR network mappings.') + ' Review the mappings or permit MMDVMClient on a different module.'
+    q('bm-edit-save').disabled = dependentConflict || !hasModule || needsChoice;
+    q('bm-module-note').textContent = dependentConflict
+        ? 'This primary edit would cause a DMR module conflict for an inheriting client. Review the other client mappings.'
+        : hasModule ? '' : bmCompatible.length
+        ? 'All eligible modules conflict with existing DMR network mappings. Review the mappings or permit MMDVMClient on a different module.'
         : 'No modules permit outbound MMDVMClient. Under Reflector configuration → Modules, enable MMDVMClient on the intended module, save and apply live, then refresh bridges and reopen this editor. Incoming MMDVM is separate.';
 
     if (bmSavedSettings && bmEditedClient.network_override === false) {
@@ -1399,7 +1449,7 @@ function cancelBMEdit() {
 }
 
 function saveBMClient() {
-    if (bmPending || bmSaving) return;
+    if (bmPending || bmSaving || q('bm-edit-save').disabled) return;
 
     var data = {
         name: val('bm-edit-name').trim(),
@@ -2705,8 +2755,8 @@ URF.pages.admin = {
         el.addEventListener('change', function (e) {
             if (e.target.id === 'add-protocol') syncTimeslot();
             if (e.target.id === 'dcs-proto') setVal('dcs-port', portDefaults[e.target.value] || 30051);
-            if (e.target.id === 'bm-edit-enabled' && bmSavedSettings) filterBMModules();
-            if (e.target.id === 'bm-edit-module' && !bmCreating) q('bm-edit-save').disabled = !e.target.value;
+            if (e.target.id === 'bm-edit-enabled') filterBMModules();
+            if (e.target.id === 'bm-edit-module' && !bmCreating) filterBMModules();
         });
         pluginUi = {}; pluginUiKey = '';
         if (URF.state.connected) resume();
