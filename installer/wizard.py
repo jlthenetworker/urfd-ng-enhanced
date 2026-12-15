@@ -423,8 +423,23 @@ def install(options, https=None, *, admin_password_socket=None, approved_update=
     enrollment = None
     assert_fresh()
     if https: tls.preflight(*https)
-    if input('Type INSTALL ON FRESH VM to compile and install: ').strip()!='INSTALL ON FRESH VM':
-        print('Cancelled; nothing installed.'); return
+    interactive = sys.stdin.isatty()
+    prompt = 'Type INSTALL ON FRESH VM to compile and install'
+    prompt += ' (or CANCEL to exit): ' if interactive else ': '
+    while True:
+        try:
+            answer = input(prompt).strip()
+        except (EOFError, KeyboardInterrupt):
+            if not interactive:
+                raise
+            print('\nCancelled; nothing installed.')
+            return
+        if answer == 'INSTALL ON FRESH VM':
+            break
+        if not interactive or answer.casefold() in ('cancel', 'no', 'n'):
+            print('Cancelled; nothing installed.')
+            return
+        print('Confirmation did not match. Please try again.')
     if approved_update is not None:
         import upgrade_provision as provisioning
         from approved_updates import public_key, valid_sha

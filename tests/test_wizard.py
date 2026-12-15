@@ -229,6 +229,40 @@ class WizardTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'Cannot read .* without echo'):
                 wizard.install({'protocols':()})
         generate.assert_not_called()
+    def test_interactive_confirmation_retries_until_exact_phrase(self):
+        wizard=load_wizard()
+        terminal=io.StringIO('install on fresh vm\nINSTLL ON FRESH VM\nINSTALL ON FRESH VM\n')
+        terminal.isatty=lambda: True
+        out=io.StringIO()
+        def confirmed():
+            self.assertEqual(terminal.read(),'')
+            raise RuntimeError('confirmed; stop before password entry')
+        with patch('sys.stdin',terminal), patch('sys.stdout',out), patch.object(wizard,'assert_fresh'), \
+                patch.object(wizard,'choose_admin_password',side_effect=confirmed):
+            with self.assertRaisesRegex(RuntimeError,'confirmed; stop before password entry'):
+                wizard.install({'protocols':()})
+        self.assertEqual(out.getvalue().count('Type INSTALL ON FRESH VM'),3)
+
+    def test_confirmation_stops_without_installing_on_cancel_or_end_of_input(self):
+        wizard=load_wizard()
+        for interactive, answers, remaining in (
+                (True,'INSTLL ON FRESH VM\n cancel \nINSTALL ON FRESH VM\n','INSTALL ON FRESH VM\n'),
+                (True,'INSTLL ON FRESH VM\n',''),
+                (False,'INSTLL ON FRESH VM\nINSTALL ON FRESH VM\n','INSTALL ON FRESH VM\n')):
+            with self.subTest(interactive=interactive,answers=answers):
+                stream=io.StringIO(answers)
+                stream.isatty=lambda: interactive
+                with patch('sys.stdin',stream), patch('sys.stdout',io.StringIO()) as out, \
+                        patch.object(wizard,'assert_fresh'), patch.object(wizard,'generate') as generate, \
+                        patch.object(wizard,'ensure_prerequisites') as packages, \
+                        patch.object(wizard,'choose_admin_password') as password:
+                    wizard.install({'protocols':()})
+                self.assertIn('Cancelled; nothing installed.',out.getvalue())
+                self.assertEqual(stream.read(),remaining)
+                generate.assert_not_called()
+                packages.assert_not_called()
+                password.assert_not_called()
+
     def test_cancelled_interactive_install_does_not_ask_for_admin_password(self):
         wizard=load_wizard()
         terminal=io.StringIO('no\n')
