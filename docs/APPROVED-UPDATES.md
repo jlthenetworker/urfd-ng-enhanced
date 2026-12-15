@@ -108,7 +108,7 @@ PY
 
 For a managed-nginx host already installed without the updater, the worker-helper provisioning above followed by the enrollment below is the existing review-only route. The fresh installer refuses an existing installation. Do not use the [one-time Lighttpd upgrader](UPGRADE-EXISTING.md) on managed nginx. If helper provisioning partially completed, inspect what was installed before retrying; the manual copy procedure does not overwrite existing helpers or units.
 
-First bring the reflector up to a reviewed revision containing the new Admin controls using the [existing manual update procedure](URFD-NG-Enhanced-Operator-Guide.md#9-back-up-update-and-recover). Substitute the exact full SHA of the commit you actually installed. Do not use the head of a checkout that may have moved since you installed it. If you cannot identify the installed commit or the wizard manifest does not verify, stop.
+First bring the reflector up to a reviewed revision containing the new Admin controls using the [existing manual update procedure](https://github.com/jlthenetworker/urfd-ng-enhanced/wiki/Operator-Guide#9-back-up-update-and-recover). Substitute the exact full SHA of the commit you actually installed. Do not use the head of a checkout that may have moved since you installed it. If you cannot identify the installed commit or the wizard manifest does not verify, stop.
 
 ```sh
 sudo /usr/bin/python3 -I -B /usr/local/lib/urfd-ng/approved_updates.py configure \
