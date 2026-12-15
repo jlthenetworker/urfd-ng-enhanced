@@ -48,9 +48,9 @@ public:
 	// the admin page edits these (they lock themselves)
 	CBlackWhiteSet &GetWhiteSet(void) { return m_WhiteSet; }
 	CBlackWhiteSet &GetBlackSet(void) { return m_BlackSet; }
-	std::string ListStaticUrfPeers(std::vector<CInterlinkMap::StaticUrfPeer> &peers) { return m_InterlinkMap.ListStaticUrfPeers(peers); }
-	std::string WriteStaticUrfPeer(const std::string &callsign, const std::string &revision, const CInterlinkMap::StaticUrfPeer *replacement)
-	{ return m_InterlinkMap.WriteStaticUrfPeer(callsign, revision, replacement); }
+	std::string ListStaticPeers(std::vector<CInterlinkMap::StaticPeer> &peers, bool xlx) { return m_InterlinkMap.ListStaticPeers(peers, xlx); }
+	std::string WriteStaticPeer(const std::string &callsign, const std::string &revision, const CInterlinkMap::StaticPeer *replacement, bool xlx)
+	{ return m_InterlinkMap.WriteStaticPeer(callsign, revision, replacement, xlx); }
 
 	// authorizations
 	bool MayLink(const CCallsign &, const CIp &, const EProtocol, char * = nullptr) const;

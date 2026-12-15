@@ -52,6 +52,22 @@ bool IsUrfCallsign(std::string_view cs)
 		std::all_of(cs.begin() + 3, cs.end(), [](char c) { return IsUpper(c) || IsDigit(c); });
 }
 
+bool IsXlxCallsign(std::string_view cs)
+{
+	return cs.size() == 6 && (cs.substr(0, 3) == "XLX" || cs.substr(0, 3) == "DCS") &&
+		std::all_of(cs.begin() + 3, cs.end(), [](char c) { return IsUpper(c) || IsDigit(c); });
+}
+
+bool IsXlxSelfLink(const std::string &callsign)
+{
+	CCallsign local(g_Configure.GetString(g_Keys.names.callsign));
+	if (g_Configure.Contains(g_Keys.xlxpeer.peercallsign))
+		local.SetCallsign(g_Configure.GetString(g_Keys.xlxpeer.peercallsign), false);
+	else
+		local.PatchCallsign(0, "XLX", 3);
+	return callsign == local.GetBase();
+}
+
 bool ValidModules(std::string_view modules)
 {
 	return !modules.empty() && modules.size() <= 26 &&
@@ -168,26 +184,57 @@ std::string_view WithoutComment(std::string_view field)
 	return !field.empty() && field.front() == '#' ? std::string_view{} : field;
 }
 
-bool IsCanonicalUrfRow(const std::array<std::string_view, 5> &fields, const std::string &callsign)
+StaticTail ParsePeerTail(const std::array<std::string_view, 5> &fields, const std::string &callsign, bool xlx)
 {
-	// The native loader accepts legacy casing, but Admin must not mutate an
-	// identity based only on the normalized key or inferred protocol.
-	return fields[0] == callsign &&
-		ParseStaticTail(WithoutComment(fields[3]), WithoutComment(fields[4]), DefaultUrfPort, "URF").protocol == "URF";
+	if (xlx && callsign.compare(0, 3, "DCS") == 0)
+		return ParseStaticTail(fields[3], fields[4], 30051, "DCS");
+	return ParseStaticTail(WithoutComment(fields[3]), WithoutComment(fields[4]),
+		xlx ? 10002 : DefaultUrfPort, xlx ? "XLX" : "URF");
 }
 
-bool ParseEditableUrf(const std::array<std::string_view, 5> &fields,
-                      const std::string &callsign, CInterlinkMap::StaticUrfPeer &peer)
+bool IsCanonicalPeerRow(const std::array<std::string_view, 5> &fields, const std::string &callsign, bool xlx)
+{
+	// Legacy casing and unusual protocol tags are deliberately read-only.
+	return fields[0] == callsign && (!xlx || IsXlxCallsign(callsign)) &&
+		ParsePeerTail(fields, callsign, xlx).protocol == (xlx ? "XLX" : "URF");
+}
+
+uint16_t StrictSavedPort(std::string_view token)
+{
+	if (token.empty())
+		return 0;
+	unsigned port = 0;
+	const auto end = token.data() + token.size();
+	const auto parsed = std::from_chars(token.data(), end, port);
+	return parsed.ec == std::errc() && parsed.ptr == end &&
+		port >= CInterlinkMap::MinPort && port <= CInterlinkMap::MaxPort ? uint16_t(port) : 0;
+}
+
+bool ParseSavedPeer(const std::array<std::string_view, 5> &fields,
+                    const std::string &callsign, CInterlinkMap::StaticPeer &peer, bool xlx)
 {
 	const std::string address(fields[1]), modules = UpperField(fields[2]);
-	if (!ValidAddress(address) || !ValidModules(modules))
+	if (!xlx && (!ValidAddress(address) || !ValidModules(modules)))
 		return false;
-	// Keep the same inline-comment rules as the saved URF list.
-	const auto route = ParseStaticTail(WithoutComment(fields[3]), WithoutComment(fields[4]), DefaultUrfPort, "URF");
-	if (UpperField(route.protocol) != "URF")
+	const auto route = ParsePeerTail(fields, callsign, xlx);
+	const auto protocol = UpperField(route.protocol);
+	// Native XLX dispatch also uses the callsign prefix. Do not silently hide
+	// legacy rows it can dial, but only offer writes to canonical XLX entries.
+	if ((!xlx && protocol != "URF") || (xlx && callsign.compare(0, 3, "DCS") == 0 && protocol == "DCS"))
 		return false;
-	peer = {callsign, address, modules, uint16_t(route.port)};
+	const auto token = HasPortField(fields[3]) ? fields[3] : std::string_view{};
+	peer = {callsign, address, modules, xlx ? StrictSavedPort(token) : uint16_t(route.port)};
+	if (xlx)
+		peer.savedPort = token;
 	return true;
+}
+
+bool CanManagePeerRow(std::string_view row, const std::array<std::string_view, 5> &fields,
+                      const CInterlinkMap::StaticPeer &peer, bool xlx)
+{
+	return row.find('\0') == std::string_view::npos && IsCanonicalPeerRow(fields, peer.callsign, xlx) &&
+		(!xlx || (ValidAddress(peer.address) && ValidModules(peer.modules) &&
+			(peer.savedPort.empty() || peer.port != 0)));
 }
 
 std::string PeerRevision(const std::string &path, const std::string &content, const std::string &callsign)
@@ -206,7 +253,7 @@ std::string PeerRevision(const std::string &path, const std::string &content, co
 }
 }
 
-std::string CInterlinkMap::ListStaticUrfPeers(std::vector<StaticUrfPeer> &peers)
+std::string CInterlinkMap::ListStaticPeers(std::vector<StaticPeer> &peers, bool xlx)
 {
 	std::string content, path;
 	{
@@ -233,7 +280,10 @@ std::string CInterlinkMap::ListStaticUrfPeers(std::vector<StaticUrfPeer> &peers)
 	{
 		const auto fields = RowFields(row);
 		const auto callsign = UpperField(fields[0]);
-		if (! IsUrfCallsign(callsign) || IsSelfLink(callsign))
+		// Match HandlePeerLinks' prefixes; the DCS protocol check follows below.
+		const auto prefix = callsign.substr(0, 3);
+		if ((xlx ? !(prefix == "XLX" || prefix == "DCS" || callsign.compare(0, 2, "BM") == 0) : !IsUrfCallsign(callsign)) ||
+			IsSelfLink(callsign) || (xlx && IsXlxSelfLink(callsign)))
 			continue;
 		if (!present.insert(callsign).second)
 			ambiguous.insert(callsign);
@@ -245,10 +295,10 @@ std::string CInterlinkMap::ListStaticUrfPeers(std::vector<StaticUrfPeer> &peers)
 			continue;
 		if (!seen.insert(callsign).second || !isStatic)
 			continue;
-		StaticUrfPeer peer;
-		if (!ParseEditableUrf(fields, callsign, peer))
+		StaticPeer peer;
+		if (!ParseSavedPeer(fields, callsign, peer, xlx))
 			continue;
-		if (row.find('\0') == std::string::npos && IsCanonicalUrfRow(fields, callsign))
+		if (CanManagePeerRow(row, fields, peer, xlx))
 			peer.revision = PeerRevision(path, content, callsign);
 		peers.push_back(std::move(peer));
 	}
@@ -258,17 +308,17 @@ std::string CInterlinkMap::ListStaticUrfPeers(std::vector<StaticUrfPeer> &peers)
 	return "";
 }
 
-std::string CInterlinkMap::WriteStaticUrfPeer(const std::string &callsign, const std::string &revision,
-                                            const StaticUrfPeer *replacement)
+std::string CInterlinkMap::WriteStaticPeer(const std::string &callsign, const std::string &revision,
+                                            const StaticPeer *replacement, bool xlx)
 {
-	if (!IsUrfCallsign(callsign) || IsSelfLink(callsign))
-		return "invalid URF peer callsign or self-link";
+	if (!(xlx ? IsXlxCallsign(callsign) : IsUrfCallsign(callsign)) || IsSelfLink(callsign) || (xlx && IsXlxSelfLink(callsign)))
+		return xlx ? "invalid XLX peer callsign or self-link" : "invalid URF peer callsign or self-link";
 	if (replacement)
 	{
 		if (!ValidAddress(replacement->address))
 			return "invalid peer hostname or IP address";
 		if (!ValidModules(replacement->modules))
-			return "select unique modules open to URF";
+			return xlx ? "select unique modules open to XLXPeer" : "select unique modules open to URF";
 		if (replacement->port < MinPort || replacement->port > MaxPort)
 			return "peer port must be an integer from 1024 to 49000";
 	}
@@ -310,17 +360,16 @@ std::string CInterlinkMap::WriteStaticUrfPeer(const std::string &callsign, const
 		if (!content.empty() && content.back() != '\n')
 			content += eol;
 		content += callsign + ' ' + replacement->address + ' ' + replacement->modules + ' ' +
-			std::to_string(replacement->port) + " URF" + eol;
+			std::to_string(replacement->port) + (xlx ? " XLX" : " URF") + eol;
 	}
 	else
 	{
 		if (targetStart == std::string::npos || revision != PeerRevision(path, content, callsign))
 			return "stale peer selection; refresh the saved list";
 		const auto fields = RowFields(target);
-		StaticUrfPeer saved;
-		if (target.find('\0') != std::string_view::npos || !IsCanonicalUrfRow(fields, callsign) ||
-			!ParseEditableUrf(fields, callsign, saved))
-			return "selected row is not an editable static URF peer";
+		StaticPeer saved;
+		if (!ParseSavedPeer(fields, callsign, saved, xlx) || !CanManagePeerRow(target, fields, saved, xlx))
+			return xlx ? "selected row is not an editable static XLX peer" : "selected row is not an editable static URF peer";
 		if (!replacement)
 			content.erase(targetStart, targetEnd - targetStart + (targetEnd < content.size()));
 		else

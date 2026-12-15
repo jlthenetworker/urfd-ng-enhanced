@@ -333,29 +333,41 @@ void CAdminSocket::ClientThread(int clientFd, const std::string &clientAddr)
 
 enum class UrfListener { disabled, ipv4Only, withIPv6 };
 
-static UrfListener ActiveUrfListener()
+static UrfListener ActivePeerListener(EProtocol protocol, uint16_t *port = nullptr)
 {
 	auto &protocols = g_Reflector.GetProtocols();
 	protocols.Lock();
-	const auto *urf = protocols.FindByType(EProtocol::urf);
+	const auto *urf = protocols.FindByType(protocol);
+	if (port)
+		*port = urf ? urf->GetPort() : 0;
 	const auto listener = !urf ? UrfListener::disabled : (urf->HasSocket6() ? UrfListener::withIPv6 : UrfListener::ipv4Only);
 	protocols.Unlock();
 	return listener;
 }
 
-static std::string OpenUrfModules()
+static std::string OpenPeerModules(EProtocol protocol)
 {
 	std::string modules;
 	for (const auto module : g_Reflector.GetModules())
-		if (g_Reflector.IsModuleOpenTo(module, EProtocol::urf))
+		if (g_Reflector.IsModuleOpenTo(module, protocol))
 			modules += module;
 	return modules;
 }
 
-static nlohmann::json CmdUrfPeerList()
+static std::string XlxPeerWriteBlock(uint16_t port)
 {
-	std::vector<CInterlinkMap::StaticUrfPeer> saved;
-	const auto error = g_GateKeeper.ListStaticUrfPeers(saved);
+	if (port >= CInterlinkMap::MinPort && port <= CInterlinkMap::MaxPort)
+		return {};
+	return "XLXPeer listener port " + std::to_string(port) + " is outside the interlink file's writable range (" +
+		std::to_string(CInterlinkMap::MinPort) + "–" + std::to_string(CInterlinkMap::MaxPort) +
+		"). Add and edit are unavailable.";
+}
+
+static nlohmann::json CmdPeerList(bool xlx)
+{
+	const auto protocol = xlx ? EProtocol::xlxpeer : EProtocol::urf;
+	std::vector<CInterlinkMap::StaticPeer> saved;
+	const auto error = g_GateKeeper.ListStaticPeers(saved, xlx);
 	if (!error.empty())
 		return {{"status", "error"}, {"message", error}};
 
@@ -365,30 +377,51 @@ static nlohmann::json CmdUrfPeerList()
 		const auto release = [](CPeers *) { g_Reflector.ReleasePeers(); };
 		const std::unique_ptr<CPeers, decltype(release)> peers(g_Reflector.GetPeers(), release);
 		for (const auto &peer : *peers)
-			if (peer->GetProtocol() == EProtocol::urf)
+			if (peer->GetProtocol() == protocol)
 				connected.insert(peer->GetCallsign().GetBase());
 	}
+	uint16_t port;
+	const auto listener = ActivePeerListener(protocol, &port);
 	nlohmann::json peers = nlohmann::json::array();
 	// Status is by callsign only; a live session need not match the saved endpoint or modules.
 	for (const auto &peer : saved)
 	{
 		peers.push_back({{"callsign", peer.callsign}, {"address", peer.address}, {"modules", peer.modules},
 			{"port", peer.port}, {"connected", connected.count(peer.callsign) != 0}});
+		if (xlx)
+		{
+			peers.back()["saved_port"] = peer.savedPort.empty() ? nlohmann::json(nullptr) : nlohmann::json(peer.savedPort);
+			if (!peer.port)
+				peers.back()["port"] = nullptr;
+			peers.back()["effective_port"] = listener == UrfListener::disabled ? nlohmann::json(nullptr) : nlohmann::json(port);
+		}
 		if (!peer.revision.empty())
 			peers.back()["revision"] = peer.revision;
 	}
-	return {{"status", "ok"}, {"enabled", ActiveUrfListener() != UrfListener::disabled}, {"modules", OpenUrfModules()}, {"peers", std::move(peers)}};
+	nlohmann::json result = {{"status", "ok"}, {"enabled", listener != UrfListener::disabled},
+		{"modules", OpenPeerModules(protocol)}, {"peers", std::move(peers)}};
+	if (xlx)
+	{
+		result["port"] = port;
+		if (listener != UrfListener::disabled)
+		{
+			const auto blocked = XlxPeerWriteBlock(port);
+			if (!blocked.empty())
+				result["write_blocked"] = blocked;
+		}
+	}
+	return result;
 }
 
-enum class UrfPeerAction { add, edit, remove };
+enum class PeerAction { add, edit, remove };
 
-static nlohmann::json CmdUrfPeerWrite(const nlohmann::json &cmd, UrfPeerAction action)
+static nlohmann::json CmdPeerWrite(const nlohmann::json &cmd, PeerAction action, bool xlx)
 {
 	if (!cmd.contains("callsign") || !cmd["callsign"].is_string())
 		return {{"status", "error"}, {"message", "callsign must be a string"}};
 	const auto callsign = cmd["callsign"].get<std::string>();
 	std::string revision;
-	if (action != UrfPeerAction::add)
+	if (action != PeerAction::add)
 	{
 		if (cmd.contains("revision") && cmd["revision"].is_string())
 			revision = cmd["revision"].get<std::string>();
@@ -401,13 +434,13 @@ static nlohmann::json CmdUrfPeerWrite(const nlohmann::json &cmd, UrfPeerAction a
 	std::unique_lock<std::mutex> config(BMConfigMutex(), std::try_to_lock);
 	if (!config.owns_lock())
 		return {{"status", "error"}, {"message", "configuration is busy; retry shortly"}};
-	const auto write = [&](const CInterlinkMap::StaticUrfPeer *replacement) -> nlohmann::json {
-		const auto error = g_GateKeeper.WriteStaticUrfPeer(callsign, revision, replacement);
+	const auto write = [&](const CInterlinkMap::StaticPeer *replacement) -> nlohmann::json {
+		const auto error = g_GateKeeper.WriteStaticPeer(callsign, revision, replacement, xlx);
 		if (!error.empty())
 			return {{"status", "error"}, {"message", error}};
-		return {{"status", "ok"}, {"message", action == UrfPeerAction::remove ? "removed from saved links" : "saved"}};
+		return {{"status", "ok"}, {"message", action == PeerAction::remove ? "removed from saved links" : "saved"}};
 	};
-	if (action == UrfPeerAction::remove)
+	if (action == PeerAction::remove)
 	{
 		if (!cmd.contains("confirmed") || cmd["confirmed"] != true)
 			return {{"status", "error"}, {"message", "confirm deletion of the saved peer link"}};
@@ -416,17 +449,26 @@ static nlohmann::json CmdUrfPeerWrite(const nlohmann::json &cmd, UrfPeerAction a
 	for (const char *field : {"address", "modules"})
 		if (!cmd.contains(field) || !cmd[field].is_string())
 			return {{"status", "error"}, {"message", "callsign, address and modules must be strings"}};
+	const auto protocol = xlx ? EProtocol::xlxpeer : EProtocol::urf;
+	uint16_t listenerPort;
+	const auto listener = ActivePeerListener(protocol, &listenerPort);
+	if (xlx && listener != UrfListener::disabled)
+	{
+		const auto blocked = XlxPeerWriteBlock(listenerPort);
+		if (!blocked.empty())
+			return {{"status", "error"}, {"message", blocked}};
+	}
 	// Use a wide unsigned value so a large or negative JSON integer cannot narrow to a valid port.
 	const uint64_t port = cmd.contains("port") && cmd["port"].is_number_integer() ? cmd["port"].get<uint64_t>() : 0;
 	if (port < CInterlinkMap::MinPort || port > CInterlinkMap::MaxPort)
 		return {{"status", "error"}, {"message", "peer port must be an integer from 1024 to 49000"}};
-
-	const auto listener = ActiveUrfListener();
 	if (listener == UrfListener::disabled)
-		return {{"status", "error"}, {"message", "URF is disabled"}};
+		return {{"status", "error"}, {"message", xlx ? "XLXPeer is disabled" : "URF is disabled"}};
+	if (xlx && port != listenerPort)
+		return {{"status", "error"}, {"message", "XLXPeer sends to its own listener port; the remote port must match"}};
 	const auto modules = cmd["modules"].get<std::string>();
-	if (modules.empty() || modules.find_first_not_of(OpenUrfModules()) != std::string::npos)
-		return {{"status", "error"}, {"message", "select unique modules open to URF"}};
+	if (modules.empty() || modules.find_first_not_of(OpenPeerModules(protocol)) != std::string::npos)
+		return {{"status", "error"}, {"message", xlx ? "select unique modules open to XLXPeer" : "select unique modules open to URF"}};
 
 	const auto address = cmd["address"].get<std::string>();
 	in6_addr ipv6 {};
@@ -435,9 +477,9 @@ static nlohmann::json CmdUrfPeerWrite(const nlohmann::json &cmd, UrfPeerAction a
 		if (IN6_IS_ADDR_V4MAPPED(&ipv6))
 			return {{"status", "error"}, {"message", "use the plain IPv4 address instead of an IPv4-mapped IPv6 literal"}};
 		if (listener == UrfListener::ipv4Only)
-			return {{"status", "error"}, {"message", "IPv6 requires a running URF IPv6 listener"}};
+			return {{"status", "error"}, {"message", xlx ? "IPv6 requires a running XLXPeer IPv6 listener" : "IPv6 requires a running URF IPv6 listener"}};
 	}
-	const CInterlinkMap::StaticUrfPeer replacement {callsign, address, modules, uint16_t(port)};
+	const CInterlinkMap::StaticPeer replacement {callsign, address, modules, uint16_t(port)};
 	return write(&replacement);
 }
 
@@ -743,7 +785,7 @@ nlohmann::json CAdminSocket::HandleCommand(const nlohmann::json &cmd, const std:
         command == "dplus_map_list" || command == "ysf_map_list" ||
         command == "svxs_user_list" || command == "svxs_peer_list" ||
         command == "mmdvm_user_list" || command == "mmdvm_tg_list" ||
-        command == "mmdvm_peer_list" || command == "urf_peer_list" ||
+        command == "mmdvm_peer_list" || command == "urf_peer_list" || command == "xlx_peer_list" ||
         (command == "general_config_edit" && action == "load") ||
         (command == "general_config_backups" && (action.empty() || action == "list" || action == "preview")) ||
         (command == "general_config_activation" && (action == "status" || action == "review"));
@@ -1008,14 +1050,14 @@ else if (command == "tg_add")
 		return CmdMmdvmTGList();
 	else if (command == "mmdvm_peer_list")
 		return CmdMmdvmPeerList();
-	else if (command == "urf_peer_list")
-		return CmdUrfPeerList();
-	else if (command == "urf_peer_add")
-		return CmdUrfPeerWrite(cmd, UrfPeerAction::add);
-	else if (command == "urf_peer_edit")
-		return CmdUrfPeerWrite(cmd, UrfPeerAction::edit);
-	else if (command == "urf_peer_delete")
-		return CmdUrfPeerWrite(cmd, UrfPeerAction::remove);
+	else if (command == "urf_peer_list" || command == "xlx_peer_list")
+		return CmdPeerList(command == "xlx_peer_list");
+	else if (command == "urf_peer_add" || command == "xlx_peer_add")
+		return CmdPeerWrite(cmd, PeerAction::add, command == "xlx_peer_add");
+	else if (command == "urf_peer_edit" || command == "xlx_peer_edit")
+		return CmdPeerWrite(cmd, PeerAction::edit, command == "xlx_peer_edit");
+	else if (command == "urf_peer_delete" || command == "xlx_peer_delete")
+		return CmdPeerWrite(cmd, PeerAction::remove, command == "xlx_peer_delete");
 	else if (command == "credentials_flush")
 		return CmdCredentialsFlush(cmd);
 	else if (command == "credentials_status")

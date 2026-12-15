@@ -36,17 +36,18 @@ class CInterlinkMap : public CListFile
 public:
 	static constexpr int MinPort = 1024, MaxPort = 49000;
 
-	struct StaticUrfPeer
+	struct StaticPeer
 	{
 		std::string callsign, address, modules;
 		uint16_t port;
 		std::string revision {};
+		std::string savedPort {}; // XLX: literal saved token, empty when omitted
 	};
 	// Saved rows, not the resolved runtime map. These take only the file lock.
-	std::string ListStaticUrfPeers(std::vector<StaticUrfPeer> &peers);
+	std::string ListStaticPeers(std::vector<StaticPeer> &peers, bool xlx);
 	// A null replacement deletes the uniquely identified saved row.
-	std::string WriteStaticUrfPeer(const std::string &callsign, const std::string &revision,
-		const StaticUrfPeer *replacement);
+	std::string WriteStaticPeer(const std::string &callsign, const std::string &revision,
+		const StaticPeer *replacement, bool xlx);
 
 	// constructor
 	CInterlinkMap() = default;

@@ -7,13 +7,13 @@ from playwright.sync_api import expect, sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def load_admin(page, *, token: str | None = 'synthetic-session', hold_auth=False):
+def load_admin(page, *, token: str | None = 'synthetic-session', hold_auth=False, protocol='urf'):
     page.route('**/*', lambda route: route.fulfill(
         status=200, content_type='text/html', body='<main id="fixture"></main>'
     ) if route.request.url == 'https://dashboard.invalid/' else route.abort())
     page.goto('https://dashboard.invalid/')
     page.add_style_tag(path=ROOT / 'source/dashboard/css/dashboard.css')
-    page.evaluate('''({token, holdAuth}) => {
+    page.evaluate('''({token, holdAuth, protocol}) => {
         if (token) sessionStorage.setItem('urf-admin-token', token);
         const fixture = window.fixture = {
             list: {status: 'error', message: 'unknown command: urf_peer_list'},
@@ -44,17 +44,17 @@ def load_admin(page, *, token: str | None = 'synthetic-session', hold_auth=False
                 if (cmd === 'auth' && fixture.authReplies) {
                     return new Promise(resolve => fixture.authReplies.push(resolve));
                 }
-                if (cmd === 'urf_peer_list') {
+                if (cmd === protocol + '_peer_list') {
                     if (fixture.listReplies) return new Promise(resolve => fixture.listReplies.push(resolve));
                     return Promise.resolve(fixture.list);
                 }
-                if (['urf_peer_add', 'urf_peer_edit', 'urf_peer_delete'].includes(cmd))
+                if (['add', 'edit', 'delete'].some(action => cmd === protocol + '_peer_' + action))
                     return new Promise(resolve => { fixture.writeReply = resolve; });
                 if (cmd === 'status') return Promise.resolve({status: 'ok', reflector: 'URF000', modules: 'ABZ'});
                 return Promise.resolve({status: 'ok'});
             }
         };
-    }''', {'token': token, 'holdAuth': hold_auth})
+    }''', {'token': token, 'holdAuth': hold_auth, 'protocol': protocol})
     page.add_script_tag(path=ROOT / 'source/dashboard/js/admin.js')
 
 
