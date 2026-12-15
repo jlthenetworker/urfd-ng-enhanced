@@ -8,7 +8,7 @@ A reflector gives stations a place to talk. Its modules are lettered rooms, A th
 
 I started this fork because I wanted to make everyday changes to my own reflector from the browser instead of opening an SSH session every time. My work here is on how you install, update, and manage URFD-NG, not on creating a new reflector or radio protocol.
 
-[Installation and operator guide](docs/URFD-NG-Enhanced-Operator-Guide.md) · [See my URF dashboard](https://m17mke.ddns.net/urf/) · [Report a bug](https://github.com/jlthenetworker/urfd-ng-enhanced/issues)
+[Documentation Wiki](https://github.com/jlthenetworker/urfd-ng-enhanced/wiki/Documentation) · [Native installation](https://github.com/jlthenetworker/urfd-ng-enhanced/wiki/Native-Installation) · [Operator guide](https://github.com/jlthenetworker/urfd-ng-enhanced/wiki/Operator-Guide) · [See my URF dashboard](https://m17mke.ddns.net/urf/) · [Report a bug](https://github.com/jlthenetworker/urfd-ng-enhanced/issues)
 
 ## What Enhanced changes for operators
 
@@ -20,9 +20,9 @@ I started this fork because I wanted to make everyday changes to my own reflecto
 
 ## Try it on a fresh Ubuntu VM
 
-Start with a dedicated **Ubuntu Server 24.04 x86-64** VM. Follow the [installation and operator guide](docs/URFD-NG-Enhanced-Operator-Guide.md#2-install-the-reflector) for prerequisites, then run `./setup.sh` from the repository root. The wizard lets you start privately and choose public HTTPS and public radio service separately. For a first install, one module and one protocol are enough to check that your radio or hotspot can connect.
+Start with a dedicated **Ubuntu Server 24.04 x86-64** VM. Follow the [native installation guide](https://github.com/jlthenetworker/urfd-ng-enhanced/wiki/Native-Installation) for prerequisites, then run `./setup.sh` from the repository root. The wizard lets you start privately and choose public HTTPS and public radio service separately. For a first install, one module and one protocol are enough to check that your radio or hotspot can connect.
 
-This is a fresh native install, not an in-place upgrade for upstream URFD or a shared web server. Use the guide that matches your checkout. For an existing Enhanced install, see [backup, update and recovery](docs/URFD-NG-Enhanced-Operator-Guide.md#9-back-up-update-and-recover).
+This is a fresh native install, not an in-place upgrade for upstream URFD or a shared web server. For installer details specific to your checkout, see the [versioned installation reference](docs/INSTALL-ENHANCED.md). For an existing Enhanced install, see [backup, update and recovery](https://github.com/jlthenetworker/urfd-ng-enhanced/wiki/Operator-Guide#9-back-up-update-and-recover).
 
 A previous Ubuntu 24.04 snapshot compiled and started on 1 vCPU, about 1 GiB RAM, and 2.5 GiB swap. That build took 6m33s, with a peak individual process RSS of about 663 MiB. That's a build reference, not a sizing recommendation for busy reflectors or transcoding. See the [acceptance notes](docs/ACCEPTANCE.md) for what was tested.
 

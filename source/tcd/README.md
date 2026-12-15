@@ -1,6 +1,6 @@
 # tcd — Hybrid Digital Voice Transcoder
 
-> **Enhanced beta note:** TCD is not installed by the enhanced wizard. This retained upstream guide refers to `config/tcd.ini`, which is absent in this distribution. Do not run the upstream setup or `build.sh` expecting that template. Use a separately prepared private configuration, matching source and manual build/install, and consult the enhanced operator guide. External TCD integration is not independently acceptance-tested.
+> **Enhanced beta note:** TCD is not installed by the enhanced wizard. This retained upstream guide refers to `config/tcd.ini`, which is absent in this distribution. Do not run the upstream setup or `build.sh` expecting that template. Use a separately prepared private configuration, matching source and manual build/install, and consult the [Enhanced TCD operator guidance](https://github.com/jlthenetworker/urfd-ng-enhanced/wiki/Operator-Guide#8-install-and-configure-tcd). External TCD integration is not independently acceptance-tested.
 
 **English** | [Deutsch](README.de.md)
 
