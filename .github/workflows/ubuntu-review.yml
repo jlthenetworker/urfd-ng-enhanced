@@ -57,6 +57,7 @@ jobs:
             ip link set lo up
             python3 tests/urf_peer_links_smoke.py source/reflector/urfd
             python3 tests/urf_peer_backend_review.py source/reflector/urfd
+            python3 tests/xlx_peer_links_smoke.py source/reflector/urfd
           '
       - name: JavaScript syntax
         run: |
@@ -139,6 +140,11 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/urf-browser"
           "$RUNNER_TEMP/urf-browser/bin/pip" install playwright==1.51.0
           PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/urf-browsers" "$RUNNER_TEMP/urf-browser/bin/python" -m playwright install --with-deps chromium
+      - name: Peer Links browser acceptance
+        run: |
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/urf-browsers"
+          "$RUNNER_TEMP/urf-browser/bin/python" tests/urf_peer_browser.py
+          "$RUNNER_TEMP/urf-browser/bin/python" tests/xlx_peer_browser.py
       - name: Native browser acceptance
         run: |
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT env PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/urf-browsers" "$RUNNER_TEMP/urf-browser/bin/python" tests/native_browser_acceptance.py
