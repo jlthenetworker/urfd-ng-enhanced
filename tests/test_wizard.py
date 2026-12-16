@@ -317,12 +317,12 @@ class WizardTests(unittest.TestCase):
     def test_interactive_fresh_install_enrolls_from_the_menu_without_flags(self):
         wizard=load_wizard()
         revision='a'*40
-        stream=io.StringIO('4\nwrong\nyes\n/path/to/publisher.pub\nSHA256:synthetic\n')
+        stream=io.StringIO('4\nwrong\nyes\n')
         import sys
         source = MagicMock(current_revision=MagicMock(return_value=revision))
         with patch.dict(os.environ,{},clear=True), patch.dict(sys.modules,{'fresh_update_source':source}), patch.object(stream,'isatty',return_value=True), patch('sys.stdin',stream), patch('sys.stdout',new_callable=io.StringIO) as output, patch.object(os,'geteuid',return_value=1000), patch.object(wizard,'elevate_install',return_value=0) as elevate, patch.object(wizard,'install') as install:
             self.assertIsNone(wizard.main([]))
-        elevate.assert_called_once_with(['--install','--https','--public-radio','--approved-update-installed='+revision,'--approved-update-signing-key=/path/to/publisher.pub','--approved-update-fingerprint=SHA256:synthetic','--enable-approved-update-timer'])
+        elevate.assert_called_once_with(['--install','--https','--public-radio','--approved-update-installed='+revision,f'--approved-update-signing-key={pathlib.Path(wizard.__file__).resolve().with_name("update-publisher.pub")}','--approved-update-fingerprint=SHA256:pP1tA9wp+lzQV9l6Ks2x87AJCUoRBgemzwyUEO6sryo','--enable-approved-update-timer'])
         install.assert_not_called()
         self.assertIn('Enable signed software updates from Admin? [no]',output.getvalue())
 
