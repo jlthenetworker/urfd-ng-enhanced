@@ -208,6 +208,8 @@ class FreshApprovedUpdatesTests(unittest.TestCase):
             (repo / 'setup.sh').chmod(0o755)
             (repo / 'installer').mkdir()
             (repo / 'installer/helper.py').write_text('VALUE = "committed"\n')
+            bundled_key = repo / 'installer/update-publisher.pub'
+            bundled_key.write_text('committed public key\n')
             (repo / 'installer/wizard.py').write_text(
                 'import sys\nfrom pathlib import Path\nfrom helper import VALUE\n'
                 'def entrypoint(*, snapshot):\n'
@@ -215,7 +217,13 @@ class FreshApprovedUpdatesTests(unittest.TestCase):
                 '    assert Path("setup.sh").read_bytes() == b"committed installer\\n"\n'
                 '    assert not Path("ignored.py").exists()\n'
                 '    assert sys.argv[1:3] == ["--install", "--enable-approved-update-timer"]\n'
-                '    assert Path(sys.argv[-1]).is_absolute()\n')
+                '    key = Path(sys.argv[-1])\n'
+                '    assert key.is_absolute()\n'
+                '    if key.name == "update-publisher.pub":\n'
+                '        assert key == Path.cwd() / "installer" / "update-publisher.pub"\n'
+                '        assert key.read_bytes() == b"committed public key\\n"\n'
+                '    else:\n'
+                '        assert key.name == "publisher.pub"\n')
             (repo / '.gitignore').write_text('ignored.py\n')
             git('add', '--', 'setup.sh', '.gitignore', 'installer')
             tree = git('write-tree')
@@ -236,11 +244,15 @@ class FreshApprovedUpdatesTests(unittest.TestCase):
             with self.assertRaisesRegex(updater.Blocked, 'exact specified commit'), snapshot(repo, REVISION, parent=base):
                 self.fail('wrong revision accepted')
             (repo / 'installer/helper.py').write_text('raise RuntimeError("live helper loaded")\n')
-            with patch.object(wizard, 'ROOT', repo), patch.object(os, 'geteuid', return_value=0), \
+            bundled_key.write_text('replacement public key\n')
+            with patch.object(wizard, 'ROOT', repo), patch.object(wizard, 'UPDATE_PUBLISHER_KEY', bundled_key), \
+                    patch.object(os, 'geteuid', return_value=0), \
                     patch.object(updater, 'trusted_parents'), \
                     patch.object(source_module, 'snapshot', partial(snapshot, parent=base)):
-                self.assertEqual(wizard.run_approved_snapshot(['--install', '--enable-approved-update-timer'],
-                                                               revision, Path('publisher.pub')), 0)
+                for key in (Path('publisher.pub'), bundled_key):
+                    with self.subTest(key=key):
+                        self.assertEqual(wizard.run_approved_snapshot(['--install', '--enable-approved-update-timer'],
+                                                                       revision, key), 0)
 
     def test_partial_and_post_replace_failure_are_read_only_inspectable_and_resumable(self):
         with patch.object(sys, 'path', [str(ROOT / 'installer'), *sys.path]):

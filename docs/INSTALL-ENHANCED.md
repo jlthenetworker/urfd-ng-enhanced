@@ -20,7 +20,7 @@ To access the private dashboard: `ssh -N -L 8080:127.0.0.1:8080 USER@SERVER`, th
 
 During a fresh interactive install, `./setup.sh` asks **Enable signed software updates from Admin? [no]**. Press Enter to leave the updater off, or answer `yes` to set it up. No command-line switches are needed.
 
-To opt in, run `./setup.sh` as your normal user from a trusted, clean Git checkout, with no switches. Setup handles elevation when needed. Have the publisher's public signing-key file and its independently verified SSH fingerprint ready. Setup asks for the absolute path to that file and the fingerprint. Never supply a private key. If setup cannot verify enrollment, it will not treat the updater as ready.
+To opt in, run `./setup.sh` as your normal user from a trusted, clean Git checkout, with no switches. Setup handles elevation when needed. Answer **yes** when asked **Enable signed software updates from Admin?** Setup uses the bundled publisher public key and verifies it against the pinned fingerprint; you do not need to supply a key file or fingerprint. If setup cannot verify enrollment, it will not treat the updater as ready.
 
 Opting in schedules checks for signed updates. It does not install updates automatically. After the host reports a successful check, use **Admin → Maintenance → Software update** to review and approve an available update. If you leave updates off, that panel will report that software updates are unavailable.
 

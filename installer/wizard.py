@@ -24,6 +24,8 @@ from configure import generate, PORTS, validate_admin_password
 import https_setup as tls
 
 ROOT = Path(__file__).resolve().parents[1]
+UPDATE_PUBLISHER_KEY = ROOT / 'installer' / 'update-publisher.pub'
+UPDATE_PUBLISHER_FINGERPRINT = 'SHA256:pP1tA9wp+lzQV9l6Ks2x87AJCUoRBgemzwyUEO6sryo'
 DATA = Path('/usr/local/etc/urfd-ng')
 STATE = Path('/var/lib/urf-config-supervisor')
 WEB = Path('/usr/local/share/urfd-ng/dashboard')
@@ -413,6 +415,8 @@ def run_approved_snapshot(args, revision, key, *, identity=None):
     # Re-import the wizard and every local helper from the private snapshot.
     # The outer installer is only the trusted launcher, not a build input.
     with snapshot(ROOT, revision, identity=identity) as source:
+        snapshot_key = (source / 'installer' / UPDATE_PUBLISHER_KEY.name
+                        if key == UPDATE_PUBLISHER_KEY else key.absolute())
         env = clean_env(source.parent, Path('/var/tmp'))
         if 'SUDO_UID' in os.environ:
             env['SUDO_UID'] = os.environ['SUDO_UID']
@@ -420,7 +424,7 @@ def run_approved_snapshot(args, revision, key, *, identity=None):
                 'import wizard; wizard.entrypoint(snapshot=True)')
         return subprocess.run(['/usr/bin/python3', '-I', '-S', '-B', '-c', code,
                                str(source / 'installer'), *args,
-                               '--approved-update-signing-key', str(key.absolute())],
+                               '--approved-update-signing-key', str(snapshot_key)],
                               cwd=source, env=env).returncode
 
 
@@ -590,19 +594,12 @@ def choose_update_enrollment():
         print('Enter yes or no.')
 
     print('Signed updates are checked on a schedule and installed only after you approve them in Admin.')
-    key = ask('Absolute path to the publisher SSH public key (blank cancels)')
-    if not key:
-        return None
-    if not Path(key).is_absolute():
-        print('The publisher public key path must be absolute. No installation was started.')
-        return None
-    fingerprint = ask('Independently verified publisher SHA256 fingerprint (blank cancels)')
-    if not fingerprint:
-        return None
     from fresh_update_source import current_revision
     revision = current_revision(Path(__file__).resolve().parents[1])
-    return [f'--approved-update-installed={revision}', f'--approved-update-signing-key={key}',
-            f'--approved-update-fingerprint={fingerprint}', '--enable-approved-update-timer']
+    return [f'--approved-update-installed={revision}',
+            f'--approved-update-signing-key={UPDATE_PUBLISHER_KEY}',
+            f'--approved-update-fingerprint={UPDATE_PUBLISHER_FINGERPRINT}',
+            '--enable-approved-update-timer']
 
 
 def main(argv: list[str] | None = None, *, snapshot=False):
@@ -632,9 +629,6 @@ def main(argv: list[str] | None = None, *, snapshot=False):
         if '--install' in args:
             require_password_terminal()
             enrollment = choose_update_enrollment()
-            if enrollment is None:
-                print('Cancelled; no changes made.')
-                return
             args += enrollment
             interactive_enrollment = bool(enrollment)
     a=p.parse_args(args)
