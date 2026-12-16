@@ -231,7 +231,7 @@ def check_update(browser):
     assert page.evaluate('fixture.reads.length') == 0, 'Update status requested before login'
     sign_in(page)
     maintenance = page.locator('#sec-maint')
-    expect(maintenance.get_by_role('heading', name='Software update', exact=True)).to_be_visible()
+    expect(maintenance.get_by_role('heading', name='Signed software update', exact=True)).to_be_visible()
     check = maintenance.get_by_role('button', name='Refresh update status', exact=True)
     update = maintenance.get_by_role('button', name='Update', exact=True)
     expect(update).to_be_disabled()
