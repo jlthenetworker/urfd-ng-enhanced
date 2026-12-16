@@ -280,7 +280,7 @@ class WizardTests(unittest.TestCase):
         wizard=load_wizard()
         for choice, https, public in [('1',False,False),('2',True,False),('3',False,True),('4',True,True)]:
             with self.subTest(choice=choice):
-                answers='bad\n'+choice+'\nURF999\nA\nM17\n'
+                answers='bad\n'+choice+'\n\nURF999\nA\nM17\n'
                 if https: answers+='reflector.example.com\nadmin@example.com\n'
                 if public: answers+='8.8.4.4\n'
                 stream=StringIO(answers); stream.isatty=lambda: True
@@ -294,12 +294,13 @@ class WizardTests(unittest.TestCase):
                 self.assertEqual(bool(tls),https)
                 self.assertEqual(options.get('bind')=='0.0.0.0',public)
                 self.assertIn('Choose',output.getvalue())
+                self.assertIn('Enable signed software updates from Admin? [no]',output.getvalue())
                 self.assertEqual('HTTPS dependency: certbot' in output.getvalue(),https)
     def test_menu_elevates_only_after_install_selection(self):
         from unittest.mock import patch
         from io import StringIO
         wizard=load_wizard()
-        for answers, expected_flags in [('0\n',None),('5\nURF999\nA\nM17\nno\n',None),('4\n',['--install','--https','--public-radio'])]:
+        for answers, expected_flags in [('0\n',None),('5\nURF999\nA\nM17\nno\n',None),('4\n\n',['--install','--https','--public-radio'])]:
             with self.subTest(answers=answers):
                 stream=StringIO(answers); stream.isatty=lambda: True
                 with patch('sys.stdin',stream), patch('sys.stdout',new_callable=StringIO), \
@@ -313,6 +314,18 @@ class WizardTests(unittest.TestCase):
                     escalate.assert_called_once_with(expected_flags)
                 else:
                     escalate.assert_not_called()
+    def test_interactive_fresh_install_enrolls_from_the_menu_without_flags(self):
+        wizard=load_wizard()
+        revision='a'*40
+        stream=io.StringIO('4\nwrong\nyes\n/path/to/publisher.pub\nSHA256:synthetic\n')
+        import sys
+        source = MagicMock(current_revision=MagicMock(return_value=revision))
+        with patch.dict(os.environ,{},clear=True), patch.dict(sys.modules,{'fresh_update_source':source}), patch.object(stream,'isatty',return_value=True), patch('sys.stdin',stream), patch('sys.stdout',new_callable=io.StringIO) as output, patch.object(os,'geteuid',return_value=1000), patch.object(wizard,'elevate_install',return_value=0) as elevate, patch.object(wizard,'install') as install:
+            self.assertIsNone(wizard.main([]))
+        elevate.assert_called_once_with(['--install','--https','--public-radio','--approved-update-installed='+revision,'--approved-update-signing-key=/path/to/publisher.pub','--approved-update-fingerprint=SHA256:synthetic','--enable-approved-update-timer'])
+        install.assert_not_called()
+        self.assertIn('Enable signed software updates from Admin? [no]',output.getvalue())
+
     def test_direct_sudo_install_does_not_prompt_on_a_possibly_recorded_terminal(self):
         wizard=load_wizard()
         terminal=io.StringIO()

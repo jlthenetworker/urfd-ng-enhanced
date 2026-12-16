@@ -15,15 +15,24 @@ def verify_object(kind, oid, data):
     return data
 
 
+def current_revision(checkout, *, parent=Path('/var/tmp')):
+    with tempfile.TemporaryDirectory(prefix='urfd-fresh-', dir=parent) as tmp:
+        repo = updater.GitRepository(Path(tmp), 'file', reviewed_repo=checkout)
+        revision = repo.git('rev-parse', '--verify', 'HEAD^{commit}').strip().decode('ascii')
+        if not updater.valid_sha(revision):
+            raise updater.Blocked('Cannot identify the reviewed installer revision.')
+        return revision
+
+
 @contextmanager
-def snapshot(checkout, revision, *, parent=Path('/var/tmp')):
+def snapshot(checkout, revision, *, parent=Path('/var/tmp'), identity=None):
     if not updater.valid_sha(revision):
         raise updater.Blocked('Approved updates require the exact full lowercase installed commit')
     # This is a trusted local repository, not an updater transport. Its working
     # tree, index, attributes and checkout filters are not build inputs.
     with tempfile.TemporaryDirectory(prefix='urfd-fresh-', dir=parent) as tmp:
         work = Path(tmp)
-        repo = updater.GitRepository(work, 'file', reviewed_repo=checkout)
+        repo = updater.GitRepository(work, 'file', reviewed_repo=checkout, reviewed_identity=identity)
         if repo.git('rev-parse', '--verify', 'HEAD^{commit}').strip() != revision.encode('ascii'):
             raise updater.Blocked('Use the trusted checkout of the exact specified commit')
         oid = revision.encode('ascii')

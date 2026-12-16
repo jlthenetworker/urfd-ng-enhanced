@@ -126,7 +126,7 @@ def decimal_order(digits):
     return len(digits), digits  # Compare as decimals without conversion to integers.
 
 
-def bounded_output(argv, *, cwd, env, label, limit, deadline, data=None, refused=None):
+def bounded_output(argv, *, cwd, env, label, limit, deadline, data=None, refused=None, identity=None):
     """Never buffer arbitrary child output or pass its diagnostics to the operator."""
     def remaining():
         seconds = deadline - time.monotonic()
@@ -145,9 +145,10 @@ def bounded_output(argv, *, cwd, env, label, limit, deadline, data=None, refused
                 stream.write(data)
                 stream.seek(0)
             remaining()
+            credentials = {} if identity is None else dict(user=identity[0], group=identity[1], extra_groups=[])
             with subprocess.Popen(argv, cwd=cwd, env=env, start_new_session=True,
                                   stdin=stream if stream is not None else subprocess.DEVNULL,
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **credentials) as child:
                 try:
                     stdout = child.stdout
                     assert stdout is not None  # Requested subprocess.PIPE above.
@@ -518,13 +519,16 @@ class OfflineGitRepository:
 class GitRepository:
     """Host Git for scratch file:// fixtures and the offline publisher tool."""
 
-    def __init__(self, work, protocol, *, reviewed_repo=None):
+    def __init__(self, work, protocol, *, reviewed_repo=None, reviewed_identity=None):
         if protocol != 'file':
             raise Blocked('Host Git is only permitted for explicit local repositories')
         self.work = work
         self.deadline = time.monotonic() + MAX_GIT_SECONDS
         self.repo = work / 'objects.git'
         self.reviewed_repo = reviewed_repo
+        if reviewed_identity is not None and (reviewed_repo is None or min(reviewed_identity) <= 0):
+            raise ValueError('Reviewed Git subprocess requires a non-root identity and a local repository.')
+        self.reviewed_identity = reviewed_identity
         self.signer = work / 'allowed-signers'
         home = work / 'git-home'
         home.mkdir(mode=0o700)
@@ -550,9 +554,10 @@ class GitRepository:
                 '--core=0', '--nofile=64', '--', GIT, *self.options, *directory, *args]
         reason = {'verify-tag': 'Update tag signature did not match the pinned SSH key',
                   'merge-base': 'Update is not a strict descendant of the installed commit'}
-        return bytes(bounded_output(argv, cwd=self.work, env=self.env, label=f'Git {args[0]}',
+        return bytes(bounded_output(argv, cwd='/' if self.reviewed_identity else self.work,
+                                    env=self.env, label=f'Git {args[0]}',
                                     limit=limit, deadline=self.deadline, data=data,
-                                    refused=reason.get(args[0])))
+                                    refused=reason.get(args[0]), identity=self.reviewed_identity))
 
     def tree(self, sha):
         result = {}
