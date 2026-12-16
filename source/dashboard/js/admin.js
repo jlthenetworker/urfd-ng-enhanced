@@ -2888,7 +2888,7 @@ bmSettingsMarkup() +
 '            </section>' +
 '            <section class="admin-sec" id="sec-maint">' +
 '                <header><h2>Maintenance</h2></header>' +
-'                <h3>Software update</h3>' +
+'                <h3>Signed software update</h3>' +
 '                <p role="status" id="software-update-status">Checking software update status…</p>' +
 '                <small id="software-update-details"></small>' +
 '                <p class="hint">' + softwareUpdateWarning + ' Active users will disconnect.</p>' +
