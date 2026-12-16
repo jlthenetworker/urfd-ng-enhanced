@@ -16,6 +16,14 @@ Answer callsign as `URF` plus three letters/digits, modules as literal letters (
 
 To access the private dashboard: `ssh -N -L 8080:127.0.0.1:8080 USER@SERVER`, then open `http://127.0.0.1:8080/?show=admin`. Sign in as `admin` with the password you chose. Installs with piped input still generate a random password without an extra prompt. The password is stored in the root-private `/usr/local/etc/urfd-ng/urfd.ini`; never post it or copy it into logs.
 
+### Choose whether to enable signed software updates
+
+During a fresh interactive install, `./setup.sh` asks **Enable signed software updates from Admin? [no]**. Press Enter to leave the updater off, or answer `yes` to set it up. No command-line switches are needed.
+
+To opt in, run `./setup.sh` as your normal user from a trusted, clean Git checkout, with no switches. Setup handles elevation when needed. Have the publisher's public signing-key file and its independently verified SSH fingerprint ready. Setup asks for the absolute path to that file and the fingerprint. Never supply a private key. If setup cannot verify enrollment, it will not treat the updater as ready.
+
+Opting in schedules checks for signed updates. It does not install updates automatically. After the host reports a successful check, use **Admin → Maintenance → Software update** to review and approve an available update. If you leave updates off, that panel will report that software updates are unavailable.
+
 ### What's included on a fresh install
 
 Run `./setup.sh` from a current Enhanced checkout on a fresh VM. It builds the reflector from that checkout and installs the matching dashboard in one pass; there is no second update to run afterward. Admin includes outbound MMDVM client editing, native **URF Peer Links**, and the reflector configuration **Save changes** workflow, including live names for existing modules.

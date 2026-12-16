@@ -298,15 +298,20 @@ def elevate_install(args):
                         continue
 
 
-def receive_admin_password(name):
+def admin_handoff_uid(name):
     uid = os.environ.get('SUDO_UID', '')
     if os.geteuid() != 0 or not uid.isdecimal() or not int(uid) or not re.fullmatch(r'urfd-admin-[0-9a-f]{32}', name):
         raise RuntimeError('Invalid Admin password handoff; rerun setup from your login shell.')
+    return int(uid)
+
+
+def receive_admin_password(name):
+    uid = admin_handoff_uid(name)
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as peer:
             peer.settimeout(5)
             peer.connect('\0' + name)
-            if peer_uid(peer) != int(uid):
+            if peer_uid(peer) != uid:
                 raise RuntimeError('Wrong peer for the Admin password handoff; nothing installed.')
             password = peer.recv(129).decode('ascii')
         validate_admin_password(password)
@@ -397,16 +402,17 @@ def start_fresh_updater_timer():
                            + cleanup + ' Do not rerun the fresh installer.') from exc
 
 
-def run_approved_snapshot(args, revision, key):
+def run_approved_snapshot(args, revision, key, *, identity=None):
     from approved_updates import clean_env, trusted_parents
     from fresh_update_source import snapshot
 
     if os.geteuid() != 0:
         raise RuntimeError('Fresh updater opt-in and recovery need a root login on the native host.')
-    trusted_parents(ROOT / '.git')
+    if identity is None:
+        trusted_parents(ROOT / '.git')
     # Re-import the wizard and every local helper from the private snapshot.
     # The outer installer is only the trusted launcher, not a build input.
-    with snapshot(ROOT, revision) as source:
+    with snapshot(ROOT, revision, identity=identity) as source:
         env = clean_env(source.parent, Path('/var/tmp'))
         if 'SUDO_UID' in os.environ:
             env['SUDO_UID'] = os.environ['SUDO_UID']
@@ -574,6 +580,31 @@ def choose_setup_args() -> list[str] | None:
         print('Choose a number from 0 through 5.')
 
 
+def choose_update_enrollment():
+    while True:
+        answer = ask('Enable signed software updates from Admin?', 'no').lower()
+        if answer in ('no', 'n'):
+            return []
+        if answer in ('yes', 'y'):
+            break
+        print('Enter yes or no.')
+
+    print('Signed updates are checked on a schedule and installed only after you approve them in Admin.')
+    key = ask('Absolute path to the publisher SSH public key (blank cancels)')
+    if not key:
+        return None
+    if not Path(key).is_absolute():
+        print('The publisher public key path must be absolute. No installation was started.')
+        return None
+    fingerprint = ask('Independently verified publisher SHA256 fingerprint (blank cancels)')
+    if not fingerprint:
+        return None
+    from fresh_update_source import current_revision
+    revision = current_revision(Path(__file__).resolve().parents[1])
+    return [f'--approved-update-installed={revision}', f'--approved-update-signing-key={key}',
+            f'--approved-update-fingerprint={fingerprint}', '--enable-approved-update-timer']
+
+
 def main(argv: list[str] | None = None, *, snapshot=False):
     p=argparse.ArgumentParser(description=__doc__)
     action = p.add_mutually_exclusive_group()
@@ -592,11 +623,20 @@ def main(argv: list[str] | None = None, *, snapshot=False):
     p.add_argument('--output',type=Path,default=Path('private-install-preview'))
     p.add_argument('--admin-password-socket',help=argparse.SUPPRESS)
     args = sys.argv[1:] if argv is None else argv
+    interactive_enrollment = False
     if not args and sys.stdin.isatty():
         args = choose_setup_args()
         if args is None:
             print('Cancelled; no changes made.')
             return
+        if '--install' in args:
+            require_password_terminal()
+            enrollment = choose_update_enrollment()
+            if enrollment is None:
+                print('Cancelled; no changes made.')
+                return
+            args += enrollment
+            interactive_enrollment = bool(enrollment)
     a=p.parse_args(args)
     policy = (a.approved_update_installed, a.approved_update_signing_key, a.approved_update_fingerprint)
     opt_in = any(value is not None for value in policy)
@@ -607,7 +647,7 @@ def main(argv: list[str] | None = None, *, snapshot=False):
         p.error('Provide all three --approved-update-* inputs with --install or --resume-approved-update.')
     if a.admin_password_socket is not None and (not a.install or os.geteuid() != 0):
         p.error('Invalid installer handoff; run ./setup.sh without sudo from your login shell.')
-    if opt_in and os.geteuid() != 0:
+    if opt_in and os.geteuid() != 0 and not interactive_enrollment:
         raise RuntimeError('Fresh updater opt-in and recovery need a root login on the native host.')
     if a.install and sys.stdin.isatty() and a.admin_password_socket is None:
         require_password_terminal()
@@ -624,7 +664,13 @@ def main(argv: list[str] | None = None, *, snapshot=False):
         print(json.dumps(Worker(State(), None, None).enrollment_status(), sort_keys=True))
         return
     if opt_in and not snapshot:
-        rc = run_approved_snapshot(args, policy[0], policy[1])
+        if a.admin_password_socket is not None:
+            import pwd
+
+            uid = admin_handoff_uid(a.admin_password_socket)
+            rc = run_approved_snapshot(args, policy[0], policy[1], identity=(uid, pwd.getpwuid(uid).pw_gid))
+        else:
+            rc = run_approved_snapshot(args, policy[0], policy[1])
         if rc:
             raise SystemExit(rc if rc > 0 else 128 - rc)
         return
