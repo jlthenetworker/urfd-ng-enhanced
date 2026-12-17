@@ -49,6 +49,16 @@ Captured from a fresh demo install (callsign URF999, example hosts only). Passwo
 
 <img width="1920" height="1100" alt="Enhanced Admin portal: Maintenance and signed updates" src="docs/images/admin-maintenance.png" />
 
+**Reflector configuration**
+
+<img width="1920" height="1250" alt="Enhanced Admin portal: Reflector configuration, identity and modules" src="docs/images/admin-reflector-config-identity-modules.png" />
+
+<img width="1920" height="1250" alt="Enhanced Admin portal: Reflector configuration, module cards" src="docs/images/admin-reflector-config-module-cards.png" />
+
+<img width="1920" height="1250" alt="Enhanced Admin portal: Reflector configuration, protocol settings" src="docs/images/admin-reflector-config-protocols.png" />
+
+<img width="1920" height="1208" alt="Enhanced Admin portal: Reflector configuration, databases and advanced" src="docs/images/admin-reflector-config-databases-advanced.png" />
+
 </details>
 
 ## Project status and support
