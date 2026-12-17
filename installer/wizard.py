@@ -406,10 +406,14 @@ def start_fresh_updater_timer():
 
 def run_approved_snapshot(args, revision, key, *, identity=None):
     from approved_updates import clean_env, trusted_parents
-    from fresh_update_source import snapshot
+    from fresh_update_source import root_owned_clone, snapshot
 
     if os.geteuid() != 0:
         raise RuntimeError('Fresh updater opt-in and recovery need a root login on the native host.')
+    if identity is not None and root_owned_clone(ROOT):
+        # Issue #35: a sudo-made clone (for example in /opt) is read by root's
+        # hardened Git, not by the login user, so Git's ownership check holds.
+        identity = None
     if identity is None:
         trusted_parents(ROOT / '.git')
     # Re-import the wizard and every local helper from the private snapshot.
