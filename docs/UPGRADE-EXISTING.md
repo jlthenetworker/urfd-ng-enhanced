@@ -16,7 +16,7 @@ The signed installer builds and validates the selected software before it restar
 
 ## After the first upgrade
 
-Refresh the dashboard and sign in again. Future updates are in **Admin → Maintenance → Software update**. The timer checks for maintainer-approved releases; **it does not install them unless you approve the restart in Admin**. No Git or Linux commands are needed for those routine updates.
+Refresh the dashboard and sign in again. Future updates are in **Admin → Maintenance → Signed software update**. The timer checks for maintainer-approved releases; **it does not install them unless you approve the restart in Admin**. No Git or Linux commands are needed for those routine updates.
 
 If preflight refuses the installation, keep the message and ask the project maintainer. Do not delete drafts, markers, policy files, or recovery journals to force an update. If preparation succeeded but the software install failed, the supervisor may already be in monitor-only mode. The timer is only enabled after the exact new installation has been verified. If the installer says the release is installed but it could not verify the timer, do not repeat the first installation; report the timer issue separately.
 
