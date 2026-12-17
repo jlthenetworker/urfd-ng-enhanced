@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import platform
 import pwd
+import re
 import runpy
 import socket
 import ssl
@@ -91,7 +92,10 @@ def hosted_install():
              'WebSocket': {'Enable': 'true', 'BindingAddress': '127.0.0.1', 'Port': '10102'},
              **{section: {'Enable': 'false'} for section in ('XLXPeer', 'OpenBridge', 'MMDVMClient',
                   'DCSClient', 'DExtraClient', 'DPlusClient', 'YSFClient', 'SvxReflector')},
-             **{section: {'Mode': 'file'} for section in ('DMR ID DB', 'NXDN ID DB', 'YSF TX/RX DB')}}
+             # The URF999 fixture enables MMDVM, so the installer turns on the cached
+             # RadioID directory for DMR IDs (fresh-install DMR lookup).
+             'DMR ID DB': {'Mode': 'both', 'URL': 'https://radioid.net/static/user.csv', 'RefreshMin': '1440'},
+             **{section: {'Mode': 'file'} for section in ('NXDN ID DB', 'YSF TX/RX DB')}}
     require(all(cfg.get(section, key, fallback=None) == expected for section, values in exact.items()
                 for key, expected in values.items()) and cfg.get('Admin', 'Password', fallback=''),
             'Expected the fresh URF999 loopback native fixture')
@@ -245,7 +249,11 @@ def queue(worker, cfg, target, installed):
     require(auth.get('status') == 'ok', 'Native fixture authentication failed')
     token = auth['token']
     actual = request(port, cmd='software_update_status', token=token)
-    require(actual == dict(status='ok', availability='ready', **status), 'Native Admin offer differs')
+    # Since the Admin offer gained verified release tags, a ready offer also
+    # carries the approval's urf-update-N label; every other field is exact.
+    tag = actual.pop('tag', None) if isinstance(actual, dict) else None
+    require(isinstance(tag, str) and re.fullmatch(r'urf-update-[0-9]+', tag) is not None
+            and actual == dict(status='ok', availability='ready', **status), 'Native Admin offer differs')
     actual = request(port, cmd='software_update_request', token=token, candidate=candidate, approval=approval,
                      confirmation='UPDATE')
     require(actual == {'status': 'ok', 'queued': True}, 'Native Admin did not queue the exact signed fixture')

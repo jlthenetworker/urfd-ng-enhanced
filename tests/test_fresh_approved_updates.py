@@ -2,7 +2,7 @@
 import base64
 import io
 import os
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from importlib import import_module
 from pathlib import Path
 import subprocess
@@ -69,25 +69,31 @@ class FreshApprovedUpdatesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp)
             (dest / 'units').mkdir()
-            with patch.multiple(wizard, DATA=dest/'data', STATE=dest/'state', WEB=dest/'web/dashboard',
-                                BIN=dest/'bin', CHECK=dest/'check', SUP=dest/'sup', NGCONF=dest/'nginx',
-                                UNITDIR=dest/'units', fresh_updater=Mock(return_value=Mock(finish_fresh_enrollment=finish))), \
-                    patch('sys.stdin', io.StringIO('INSTALL ON FRESH VM\n' if confirm else 'no\n')), \
-                    patch('sys.stdout', io.StringIO()), patch.object(wizard, 'assert_fresh'), \
-                    patch.object(wizard, 'ensure_prerequisites',
-                                 side_effect=lambda *, approved_updates=False: steps.append(('packages', approved_updates))), \
-                    patch.object(wizard, 'generate', return_value={'urfd.ini': ''}), \
-                    patch.object(wizard.shutil, 'copytree'), patch.object(wizard.shutil, 'copyfile'), \
-                    patch.object(wizard, 'write_new'), patch.object(Path, 'chmod'), \
-                    patch.object(Path, 'read_bytes', return_value=b'fixture'), \
-                    patch.object(wizard, 'run', side_effect=run), \
-                    patch.object(wizard.json, 'loads', return_value={'healthy': True, 'timestamp': wizard.time.time()}), \
-                    patch.object(Path, 'read_text', return_value='fixture'), \
-                    patch.object(wizard, 'verify_dashboard'), \
-                    patch.object(updater, 'public_key', side_effect=verify_key), \
-                    patch.object(provisioning, 'preflight', side_effect=lambda _: steps.append('preflight')), \
-                    patch.object(provisioning, 'provision', side_effect=provision), \
-                    patch.object(maintenance, 'record', side_effect=record):
+            # Python 3.12 rejects more than 20 statically nested blocks, so the
+            # patches are entered through one ExitStack instead of one with-statement.
+            with ExitStack() as stack:
+                for cm in (
+                        patch.multiple(wizard, DATA=dest/'data', STATE=dest/'state', WEB=dest/'web/dashboard', BIN=dest/'bin', CHECK=dest/'check', SUP=dest/'sup', NGCONF=dest/'nginx', UNITDIR=dest/'units', fresh_updater=Mock(return_value=Mock(finish_fresh_enrollment=finish))),
+                        patch('sys.stdin', io.StringIO('INSTALL ON FRESH VM\n' if confirm else 'no\n')),
+                        patch('sys.stdout', io.StringIO()),
+                        patch.object(wizard, 'assert_fresh'),
+                        patch.object(wizard, 'ensure_prerequisites', side_effect=lambda *, approved_updates=False: steps.append(('packages', approved_updates))),
+                        patch.object(wizard, 'generate', return_value={'urfd.ini': ''}),
+                        patch.object(wizard.shutil, 'copytree'),
+                        patch.object(wizard.shutil, 'copyfile'),
+                        patch.object(wizard, 'write_new'),
+                        patch.object(Path, 'chmod'),
+                        patch.object(Path, 'read_bytes', return_value=b'fixture'),
+                        patch.object(wizard, 'run', side_effect=run),
+                        patch.object(wizard.json, 'loads', return_value={'healthy': True, 'timestamp': wizard.time.time()}),
+                        patch.object(Path, 'read_text', return_value='fixture'),
+                        patch.object(wizard, 'verify_dashboard'),
+                        patch.object(updater, 'public_key', side_effect=verify_key),
+                        patch.object(provisioning, 'preflight', side_effect=lambda _: steps.append('preflight')),
+                        patch.object(provisioning, 'provision', side_effect=provision),
+                        patch.object(maintenance, 'record', side_effect=record),
+                ):
+                    stack.enter_context(cm)
                 args: dict = {'approved_update': POLICY} if opt_in else {}
                 if consent:
                     args['enable_approved_update_timer'] = True
