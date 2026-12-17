@@ -55,7 +55,11 @@ class CurrentRevisionTests(unittest.TestCase):
 
     def test_checkout_owned_by_another_account_is_explained_before_running_git(self):
         other = os.geteuid() + 1
+        # CI runs this suite as root, so the fixture checkout is root-owned and
+        # would take the root-administered-clone path; this test covers the
+        # ordinary foreign-owner explanation, so rule that path out.
         with patch.object(self.source.os, 'geteuid', return_value=other), \
+                patch.object(self.source, 'root_owned_clone', return_value=False), \
                 patch.object(self.updater, 'GitRepository') as git, \
                 self.assertRaisesRegex(self.updater.Blocked,
                                        r'is owned by .* but setup is running as .*without sudo'):

@@ -2548,7 +2548,13 @@ unsigned CConfigure::GetUnsigned(const std::string &key) const
 	unsigned u = 0;
 	if (data.contains(key))
 	{
-		if (data[key].is_number_unsigned())
+		if (data[key].is_null())
+		{
+			// an optional key that was left undefined (isDefined() stores
+			// null for those): it reads as 0, as GetString() reads it as ""
+			return u;
+		}
+		else if (data[key].is_number_unsigned())
 		{
 			u = data[key].get<unsigned>();
 		}
