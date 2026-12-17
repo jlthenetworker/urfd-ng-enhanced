@@ -157,7 +157,7 @@ class WizardTests(unittest.TestCase):
             p=pathlib.Path(d)/'out';p.mkdir();(p/'urfd.ini').write_text('preserve');r=self.invoke(p,'URF999\nA\nM17\nyes\n');self.assertNotEqual(r.returncode,0);self.assertEqual((p/'urfd.ini').read_text(),'preserve')
     def test_reprompt(self):
         with tempfile.TemporaryDirectory() as d:
-            p=pathlib.Path(d)/'out';r=self.invoke(p,'BAD\nA\nM17\nURF999\nABCDEFGHIJKLMNOPQRSTUVWXYZ\nM17\nyes\n');self.assertEqual(r.returncode,0,r.stderr);self.assertIn('Invalid selection',r.stdout);self.assertIn('Modules = ABCDEFGHIJKLMNOPQRSTUVWXYZ',(p/'urfd.ini').read_text())
+            p=pathlib.Path(d)/'out';r=self.invoke(p,'BAD\nA\nM17\nURF999\nABCDEFGHIJKLMNOPQRSTUVWXYZ\nM17\nyes\n');self.assertEqual(r.returncode,0,r.stderr);self.assertIn('Invalid entry',r.stdout);self.assertIn('Modules = ABCDEFGHIJKLMNOPQRSTUVWXYZ',(p/'urfd.ini').read_text())
     def test_ids(self):
         with tempfile.TemporaryDirectory() as d:
             p=pathlib.Path(d)/'out';r=self.invoke(p,'URF999\nA\nP25,NXDN\n123\n456\nyes\n');self.assertEqual(r.returncode,0,r.stderr);c=configparser.ConfigParser();c.read(p/'urfd.ini');self.assertEqual(c['P25']['ReflectorID'],'123');self.assertEqual(c['NXDN']['ReflectorID'],'456')
@@ -179,7 +179,44 @@ class WizardTests(unittest.TestCase):
         with patch('sys.stdin',entered), patch('sys.stdout',new_callable=StringIO) as out:
             options=wizard.collect()
         self.assertEqual(options['mmdvm_default_module'],'Z')
-        self.assertIn('Choose one of BZ or none',out.getvalue())
+        self.assertIn('choose one of the enabled modules (BZ) or none',out.getvalue())
+    def test_invalid_entries_reask_the_same_step(self):
+        from io import StringIO
+        wizard=load_wizard()
+        entered=StringIO('BAD\nURF12\nurf123\nA1\nAA\nabc\nFOO\nM17,M17\nm17,p25,nxdn\nx\n0\n16777216\n42\n65536\n-3\n7\n')
+        with patch('sys.stdin',entered), patch('sys.stdout',new_callable=StringIO) as out:
+            options=wizard.collect()
+        self.assertEqual((options['callsign'],options['modules'],options['protocols'],options['p25_id'],options['nxdn_id']),
+                         ('URF123','ABC',('M17','P25','NXDN'),42,7))
+        text=out.getvalue()
+        for message in ('URF followed by exactly three','Each module letter may be entered only once','Enter one or more module letters',
+                        'Unknown protocol FOO','Each protocol may be listed only once','P25 reflector ID must be a whole number from 1 to 16777215',
+                        'NXDN reflector ID must be a whole number from 1 to 65535'):
+            self.assertIn(message,text)
+        self.assertNotIn('Invalid selection',text)
+    def test_follow_up_prompts_reask_instead_of_stopping(self):
+        from io import StringIO
+        wizard=load_wizard()
+        cases=((wizard.check_public_ipv4,'Public IPv4','999.1.1.1\n10.0.0.5\n203.0.113.9\n8.8.8.8\n','8.8.8.8',('four numbers','not a public')),
+               (wizard.check_https_host,'Host','https://x.example.com/\nlocalhost\nReflector.Example.COM.\n','reflector.example.com',('public DNS hostname',)),
+               (wizard.check_https_email,'Email','me\nme@example.com\n','me@example.com',('contact email address',)))
+        for check,label,entered,expected,messages in cases:
+            with self.subTest(label=label), patch('sys.stdin',StringIO(entered)), patch('sys.stdout',new_callable=StringIO) as out:
+                self.assertEqual(wizard.ask_valid(label,check),expected)
+                for message in messages: self.assertIn(message,out.getvalue())
+        with patch('sys.stdin',StringIO('maybe\n\n')), patch('sys.stdout',new_callable=StringIO) as out:
+            self.assertFalse(wizard.ask_yes_no('Preview?','no'))
+        self.assertIn('Enter yes or no.',out.getvalue())
+        with patch('sys.stdin',StringIO('install\ninstall on fresh vm\nINSTALL ON FRESH VM\n')), patch('sys.stdout',new_callable=StringIO) as out:
+            self.assertTrue(wizard.confirm_install())
+        self.assertEqual(out.getvalue().count('Invalid entry'),2)
+        self.assertIn('exactly in capital letters',out.getvalue())
+        with patch('sys.stdin',StringIO('yes please\nno\n')), patch('sys.stdout',new_callable=StringIO):
+            self.assertFalse(wizard.confirm_install())
+    def test_setup_script_reasks_preview_answer(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/'out';r=self.invoke(p,'URF999\nA\nM17\nsure\nyes\n')
+            self.assertEqual(r.returncode,0,r.stderr);self.assertIn('Enter yes or no.',r.stdout);self.assertTrue((p/'urfd.ini').exists())
     def test_unattended_hotspot_uses_first_entered_module(self):
         with tempfile.TemporaryDirectory() as d:
             p=pathlib.Path(d)/'out'

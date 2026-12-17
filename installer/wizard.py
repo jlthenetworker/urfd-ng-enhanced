@@ -98,6 +98,92 @@ def ask(label, default=''):
     answer = input(f'{label}' + (f' [{default}]' if default else '') + ': ').strip()
     return answer or default
 
+
+def ask_valid(label, check, default=''):
+    """Ask until check() accepts the answer; explain each rejection and re-ask the same step."""
+    while True:
+        answer = ask(label, default)
+        try:
+            return check(answer)
+        except ValueError as exc:
+            print(f'Invalid entry: {exc} Please try again.')
+
+
+def ask_yes_no(label, default='no'):
+    def check(answer):
+        answer = answer.lower()
+        if answer in ('yes', 'y'):
+            return True
+        if answer in ('no', 'n'):
+            return False
+        raise ValueError('Enter yes or no.')
+    return ask_valid(label, check, default)
+
+
+def check_callsign(answer):
+    answer = answer.upper()
+    if not re.fullmatch('URF[A-Z0-9]{3}', answer):
+        raise ValueError('The reflector identity must be URF followed by exactly three letters or digits, for example URF123.')
+    return answer
+
+
+def check_modules(answer):
+    answer = answer.upper().replace(',', '').replace(' ', '')
+    if not re.fullmatch('[A-Z]{1,26}', answer):
+        raise ValueError('Enter one or more module letters A–Z, for example ABCD.')
+    if len(set(answer)) != len(answer):
+        raise ValueError('Each module letter may be entered only once.')
+    return answer
+
+
+def check_protocols(answer):
+    names = {name.lower(): name for name in PORTS}
+    entered = [x.strip() for x in answer.split(',') if x.strip()]
+    if not entered:
+        raise ValueError('Enter at least one protocol.')
+    unknown = [x for x in entered if x.lower() not in names]
+    if unknown:
+        raise ValueError('Unknown protocol ' + ', '.join(unknown) + '. Choose from: ' + ', '.join(PORTS) + '.')
+    protocols = tuple(names[x.lower()] for x in entered)
+    if len(set(protocols)) != len(protocols):
+        raise ValueError('Each protocol may be listed only once.')
+    return protocols
+
+
+def check_reflector_id(name, maximum):
+    def check(answer):
+        if not answer.isdecimal() or not 1 <= int(answer) <= maximum:
+            raise ValueError(f'The {name} reflector ID must be a whole number from 1 to {maximum}.')
+        return int(answer)
+    return check
+
+
+def check_public_ipv4(answer):
+    try:
+        address = ipaddress.IPv4Address(answer)
+    except ValueError:
+        raise ValueError('Enter an IPv4 address as four numbers from 0 to 255 separated by dots.') from None
+    if not address.is_global or address.is_multicast:
+        raise ValueError(f'{address} is not a public (globally routable) unicast IPv4 address.')
+    return str(address)
+
+
+def check_https_host(answer):
+    answer = answer.lower().rstrip('.')
+    try:
+        tls.validate_host(answer)
+    except ValueError:
+        raise ValueError('Enter a public DNS hostname such as reflector.example.com (no https:// or path).') from None
+    return answer
+
+
+def check_https_email(answer):
+    try:
+        tls.validate_email(answer)
+    except ValueError:
+        raise ValueError('Enter a contact email address such as you@example.com.') from None
+    return answer
+
 class InstallOptions(TypedDict):
     callsign: str
     url: str
@@ -115,14 +201,16 @@ def collect(mmdvm_default_module: str | None = None, mmdvm_require_auth: bool = 
     print('\nURFD-NG Enhanced — native installation wizard')
     print('Fresh installations only. The setup type controls whether radio and the dashboard are reachable from other hosts.')
     while True:
-        call = ask('Reflector identity (URF + three letters/digits)').upper()
-        modules = ask('Enabled modules A–Z', 'A').upper()
+        # Each answer is checked as it is entered so a mistake re-asks only that step.
+        call = ask_valid('Reflector identity (URF + three letters/digits)', check_callsign)
+        modules = ask_valid('Enabled modules A–Z', check_modules, 'A')
         print('Available protocols: ' + ', '.join(PORTS))
-        protocols = tuple(x.strip() for x in ask('Comma-separated protocols', 'M17').split(','))
+        protocols = ask_valid('Comma-separated protocols', check_protocols, 'M17')
+        p25_id = ask_valid('P25 reflector ID (1–16777215)', check_reflector_id('P25', 16777215)) if 'P25' in protocols else None
+        nxdn_id = ask_valid('NXDN reflector ID (1–65535)', check_reflector_id('NXDN', 65535)) if 'NXDN' in protocols else None
         try:
             options = InstallOptions(callsign=call,url='http://127.0.0.1:8080/',modules=modules,protocols=protocols,
-                                     p25_id=int(ask('P25 reflector ID')) if 'P25' in protocols else None,
-                                     nxdn_id=int(ask('NXDN reflector ID')) if 'NXDN' in protocols else None,
+                                     p25_id=p25_id, nxdn_id=nxdn_id,
                                      mmdvm_default_module=mmdvm_default_module,mmdvm_require_auth=mmdvm_require_auth)
             # Validate without displaying or persisting any generated credentials.
             generate(**options)
@@ -138,11 +226,13 @@ def collect(mmdvm_default_module: str | None = None, mmdvm_require_auth: bool = 
                         if len(reply) == 1 and reply.upper() in modules:
                             chosen = reply.upper()
                             break
-                        print(f'Choose one of {modules} or none.')
+                        print(f'Invalid entry: choose one of the enabled modules ({modules}) or none. Please try again.')
                 options['mmdvm_default_module'] = chosen
             return options
         except ValueError as exc:
+            # Only combinations of otherwise valid answers (or command-line flags) reach here.
             print('Invalid selection:', exc)
+            print('Please enter the reflector settings again.')
 
 def write_new(path, data, mode=0o600):
     fd = os.open(path, os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW, mode)
@@ -235,7 +325,7 @@ def choose_admin_password():
                 try:
                     validate_admin_password(password)
                 except ValueError as exc:
-                    print(exc)
+                    print(f'Invalid entry: {exc} Please try again.')
                     continue
                 confirmation = getpass.getpass('Confirm Admin password: ')
         except getpass.GetPassWarning:
@@ -244,7 +334,7 @@ def choose_admin_password():
             raise RuntimeError('Admin password entry cancelled; nothing installed.') from None
         if password == confirmation:
             return password
-        print('Admin passwords do not match; try again.')
+        print('Admin passwords do not match; please enter the new password again.')
 
 
 def peer_uid(conn):
@@ -432,12 +522,29 @@ def run_approved_snapshot(args, revision, key, *, identity=None):
                               cwd=source, env=env).returncode
 
 
+INSTALL_PHRASE = 'INSTALL ON FRESH VM'
+
+
+def confirm_install():
+    """Return True for the exact phrase, False for an explicit no; re-ask anything else."""
+    while True:
+        reply = input(f'Type {INSTALL_PHRASE} to compile and install (or no to cancel): ').strip()
+        if reply == INSTALL_PHRASE:
+            return True
+        if reply.lower() in ('no', 'n', 'cancel'):
+            return False
+        if reply.upper() == INSTALL_PHRASE:
+            print(f'Invalid entry: type the phrase exactly in capital letters: {INSTALL_PHRASE}. Please try again.')
+        else:
+            print(f'Invalid entry: type {INSTALL_PHRASE} exactly to continue, or no to cancel. Please try again.')
+
+
 def install(options, https=None, *, admin_password_socket=None, approved_update=None,
             enable_approved_update_timer=False):
     enrollment = None
     assert_fresh()
     if https: tls.preflight(*https)
-    if input('Type INSTALL ON FRESH VM to compile and install: ').strip()!='INSTALL ON FRESH VM':
+    if not confirm_install():
         print('Cancelled; nothing installed.'); return
     if approved_update is not None:
         import upgrade_provision as provisioning
@@ -585,17 +692,12 @@ def choose_setup_args() -> list[str] | None:
             return None
         if reply in choices:
             return choices[reply][1]
-        print('Choose a number from 0 through 5.')
+        print(f'Invalid entry: {reply!r} is not a listed setup type. Choose a number from 0 through 5.')
 
 
 def choose_update_enrollment():
-    while True:
-        answer = ask('Enable signed software updates from Admin?', 'no').lower()
-        if answer in ('no', 'n'):
-            return []
-        if answer in ('yes', 'y'):
-            break
-        print('Enter yes or no.')
+    if not ask_yes_no('Enable signed software updates from Admin?', 'no'):
+        return []
 
     print('Signed updates are checked on a schedule and installed only after you approve them in Admin.')
     from fresh_update_source import current_revision
@@ -687,15 +789,14 @@ def main(argv: list[str] | None = None, *, snapshot=False):
     options=collect(a.mmdvm_default_module,a.require_hotspot_passwords)
     https=None
     if a.https:
-        host=ask('Public DNS hostname').lower(); email=ask('Certificate contact email')
+        host=ask_valid('Public DNS hostname', check_https_host)
+        email=ask_valid('Certificate contact email', check_https_email)
         tls.validate(host,email); https=(host,email)
         options['url']='https://'+host+'/'
         print('Public HTTPS dashboard requested.')
     if a.public_radio:
-        external = ipaddress.IPv4Address(ask('Public IPv4 address'))
-        if not external.is_global or external.is_multicast:
-            raise ValueError('A globally routable unicast IPv4 address is required')
-        options.update(bind='0.0.0.0', external=str(external))
+        external = ask_valid('Public IPv4 address', check_public_ipv4)
+        options.update(bind='0.0.0.0', external=external)
         generate(**options)
         print('Public UDP ports (allow only selected protocols in your cloud firewall): '+', '.join(str(PORTS[x]) for x in options['protocols']))
     print('Review:',options['callsign'], 'modules='+options['modules'], 'protocols='+','.join(options['protocols']))
@@ -714,7 +815,7 @@ def main(argv: list[str] | None = None, *, snapshot=False):
                 approved_update=policy if opt_in else None,
                 enable_approved_update_timer=a.enable_approved_update_timer)
     else:
-        if ask('Create private preview files? (yes/no)','no').lower()=='yes':
+        if ask_yes_no('Create private preview files? (yes/no)','no'):
             preview(options,a.output)
             if https:
                 write_new(a.output/'nginx-https.conf.example',tls.nginx_config(NGINX,https[0],True))
@@ -722,6 +823,8 @@ def main(argv: list[str] | None = None, *, snapshot=False):
         else: print('Cancelled; nothing written.')
 def entrypoint(*, snapshot=False):
     try: main(snapshot=snapshot)
+    except KeyboardInterrupt:
+        print('\nCancelled by operator; setup stopped.', file=sys.stderr); sys.exit(130)
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, EOFError) as e:
         print('Stopped:',type(e).__name__,str(e) if isinstance(e,RuntimeError) else 'See private diagnostics / prerequisite checks.',file=sys.stderr); sys.exit(1)
 
