@@ -50,7 +50,66 @@ def require_owned_clone(checkout, uid):
                                   f'{account(uid)}; Git will not read it. {CLONE_ADVICE}')
 
 
+def root_owned_clone(checkout, *, owner=0):
+    """True for a root-administered clone such as one made by sudo git clone in /opt.
+
+    Such a checkout is as trusted as the installer being elevated from it: it and
+    every parent are root-owned and not group/world-writable. Git runs as root
+    against it after elevation; the login user never runs Git on it.
+    """
+    git_dir = checkout / '.git'
+    try:
+        info = git_dir.lstat()
+        updater.trusted_parents(git_dir)
+    except (OSError, updater.Blocked):
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == owner and not info.st_mode & 0o022
+
+
+def _read_small(path, owner, limit=4096):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_mode & 0o022:
+            raise updater.Blocked('Unsafe Git metadata in the root-owned checkout')
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise updater.Blocked('Unexpected Git metadata in the root-owned checkout')
+    return data
+
+
+def root_clone_head(checkout, *, owner=0):
+    """Expected HEAD of a root-owned clone, read without running Git as the login user.
+
+    This value is only an expectation: after elevation, root's hardened Git must
+    report the same commit before the snapshot is used.
+    """
+    git_dir = checkout / '.git'
+    try:
+        head = _read_small(git_dir / 'HEAD', owner).strip()
+        if head.startswith(b'ref: '):
+            ref = head[5:].decode('ascii')
+            parts = ref.split('/')
+            if (len(parts) < 3 or parts[:2] != ['refs', 'heads']
+                    or any(p in ('', '.', '..') or not p.isprintable() for p in parts)):
+                raise updater.Blocked('Unsupported HEAD in the root-owned checkout')
+            try:
+                head = _read_small(git_dir.joinpath(*parts), owner).strip()
+            except FileNotFoundError:
+                packed = _read_small(git_dir / 'packed-refs', owner, limit=1 << 20)
+                head = next((line[:40] for line in packed.splitlines()
+                             if line[41:] == ref.encode('ascii') and line[40:41] == b' '), b'')
+        revision = head.decode('ascii')
+    except (OSError, UnicodeError):
+        revision = ''
+    if not updater.valid_sha(revision):
+        raise updater.Blocked(f'Cannot read the installer revision from {checkout}. {CLONE_ADVICE}')
+    return revision
+
+
 def current_revision(checkout, *, parent=Path('/var/tmp')):
+    if os.geteuid() != 0 and root_owned_clone(checkout):
+        return root_clone_head(checkout)
     require_owned_clone(checkout, os.geteuid())
     with tempfile.TemporaryDirectory(prefix='urfd-fresh-', dir=parent) as tmp:
         repo = updater.GitRepository(Path(tmp), 'file', reviewed_repo=checkout)
