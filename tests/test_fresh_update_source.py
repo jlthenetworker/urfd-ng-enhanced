@@ -78,5 +78,128 @@ class CurrentRevisionTests(unittest.TestCase):
             self.revision()
 
 
+class RootOwnedCloneTests(CurrentRevisionTests):
+    """Issue #35: a sudo git clone (e.g. in /opt) is read by root after elevation.
+
+    Unprivileged tests stand in the current UID for root via ``owner``.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.uid = os.geteuid()
+        self.tighten()
+        trusted = patch.object(self.updater, 'trusted_parents')
+        trusted.start()
+        self.addCleanup(trusted.stop)
+
+    def tighten(self):
+        # Match a sudo git clone (umask 022); the fixture's umask may differ.
+        for path in (self.repo / '.git', *(self.repo / '.git').rglob('*')):
+            if not path.is_symlink():
+                path.chmod(path.stat().st_mode & ~0o022)
+
+    def git(self, *args):
+        output = super().git(*args)
+        if hasattr(self, 'uid'):
+            self.tighten()
+        return output
+
+    def head_of(self):
+        with patch.object(self.updater, 'GitRepository') as git:
+            revision = self.source.root_clone_head(self.repo, owner=self.uid)
+        git.assert_not_called()
+        return revision
+
+    def test_detects_root_owned_clone(self):
+        self.assertTrue(self.source.root_owned_clone(self.repo, owner=self.uid))
+        self.assertFalse(self.source.root_owned_clone(self.repo, owner=self.uid + 1))
+
+    def test_untrusted_parents_are_not_root_owned_clones(self):
+        with patch.object(self.updater, 'trusted_parents', side_effect=self.updater.Blocked('parent')):
+            self.assertFalse(self.source.root_owned_clone(self.repo, owner=self.uid))
+
+    def test_writable_git_dir_is_not_a_root_owned_clone(self):
+        (self.repo / '.git').chmod(0o777)
+        self.addCleanup((self.repo / '.git').chmod, 0o755)
+        self.assertFalse(self.source.root_owned_clone(self.repo, owner=self.uid))
+
+    def test_reads_loose_branch_head_without_running_git(self):
+        self.assertEqual(self.head_of(), self.head)
+
+    def test_reads_packed_branch_head(self):
+        self.git('pack-refs', '--all', '--prune')
+        self.assertEqual(self.head_of(), self.head)
+
+    def test_reads_detached_head(self):
+        self.git('checkout', '-q', '--detach')
+        self.assertEqual(self.head_of(), self.head)
+
+    def test_rejects_escaping_or_unsafe_refs(self):
+        head = self.repo / '.git' / 'HEAD'
+        for value in ('ref: refs/heads/../../config\n', 'ref: refs/tags/v1\n', 'not a sha\n'):
+            with self.subTest(value=value):
+                head.write_text(value)
+                with self.assertRaises(self.updater.Blocked):
+                    self.head_of()
+
+    def test_rejects_symlinked_or_foreign_metadata(self):
+        ref = self.repo / '.git' / 'refs' / 'heads' / self.git('branch', '--show-current')
+        target = self.parent / 'elsewhere'
+        target.write_text(self.head + '\n')
+        ref.unlink()
+        ref.symlink_to(target)
+        with self.assertRaises(self.updater.Blocked):
+            self.head_of()
+        with self.assertRaises(self.updater.Blocked):
+            self.source.root_clone_head(self.repo, owner=self.uid + 1)
+
+    def test_unprivileged_setup_uses_metadata_for_root_owned_clone(self):
+        with patch.object(self.source, 'root_owned_clone', return_value=True), \
+                patch.object(self.source, 'root_clone_head', return_value=self.head) as head, \
+                patch.object(self.source.os, 'geteuid', return_value=self.uid or 1000):
+            self.assertEqual(self.revision(), self.head)
+        head.assert_called_once_with(self.repo)
+
+    def test_root_setup_still_uses_hardened_git(self):
+        with patch.object(self.source, 'root_owned_clone') as detect, \
+                patch.object(self.source.os, 'geteuid', return_value=0), \
+                patch.object(self.source, 'require_owned_clone'):
+            self.assertEqual(self.revision(), self.head)
+        detect.assert_not_called()
+
+
+class ElevatedSnapshotTests(unittest.TestCase):
+    def launch(self, root_owned):
+        with patch.object(sys, 'path', [str(ROOT / 'installer'), *sys.path]):
+            wizard = import_module('wizard')
+            source = import_module('fresh_update_source')
+            updater = import_module('approved_updates')
+        calls = []
+
+        class Stop(Exception):
+            pass
+
+        def snapshot(checkout, revision, identity=None):
+            calls.append(identity)
+            raise Stop
+
+        with patch.object(wizard.os, 'geteuid', return_value=0), \
+                patch.object(source, 'root_owned_clone', return_value=root_owned), \
+                patch.object(source, 'snapshot', snapshot), \
+                patch.object(updater, 'trusted_parents') as trusted, self.assertRaises(Stop):
+            wizard.run_approved_snapshot(['--install'], 'a' * 40, Path('k'), identity=(1000, 1000))
+        return calls[0], trusted
+
+    def test_sudo_clone_is_read_by_root_git(self):
+        identity, trusted = self.launch(True)
+        self.assertIsNone(identity)
+        trusted.assert_called_once()
+
+    def test_user_clone_is_still_read_as_login_user(self):
+        identity, trusted = self.launch(False)
+        self.assertEqual(identity, (1000, 1000))
+        trusted.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()
