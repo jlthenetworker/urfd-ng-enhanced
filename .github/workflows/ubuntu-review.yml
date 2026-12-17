@@ -6,6 +6,10 @@ on:
         description: Also test native install, update, uninstall and the legacy Lighttpd upgrade (disposable hosted runners)
         type: boolean
         default: false
+      capture_screenshots:
+        description: With native_install, also capture README Admin screenshots as an artifact (no password values)
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -136,6 +140,7 @@ jobs:
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 tests/native_activation_acceptance.py
           sudo sha256sum -c /root/urf-review-ini.sha
       - name: Install browser acceptance dependencies
+        if: ${{ success() || (!cancelled() && inputs.capture_screenshots) }}
         run: |
           python3 -m venv "$RUNNER_TEMP/urf-browser"
           "$RUNNER_TEMP/urf-browser/bin/pip" install playwright==1.51.0
@@ -149,6 +154,20 @@ jobs:
         run: |
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT env PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/urf-browsers" "$RUNNER_TEMP/urf-browser/bin/python" tests/native_browser_acceptance.py
           sudo sha256sum -c /root/urf-review-ini.sha
+      - name: Capture README Admin screenshots
+        if: ${{ !cancelled() && inputs.capture_screenshots }}
+        run: |
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT env PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/urf-browsers" "$RUNNER_TEMP/urf-browser/bin/python" tests/capture_admin_screenshots.py "$RUNNER_TEMP/admin-screenshots"
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/admin-screenshots"
+          sudo sha256sum -c /root/urf-review-ini.sha
+      - name: Upload README Admin screenshots
+        if: ${{ !cancelled() && inputs.capture_screenshots }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: admin-screenshots
+          path: ${{ runner.temp }}/admin-screenshots/*.png
+          if-no-files-found: error
+          retention-days: 7
       - name: Uninstall and preserve operator data
         run: |
           printf 'UNINSTALL REVIEW VM\n' | sudo ./uninstall.sh --apply
