@@ -3,6 +3,8 @@ from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
+import pwd
+import stat
 import tempfile
 
 import approved_updates as updater
@@ -15,10 +17,48 @@ def verify_object(kind, oid, data):
     return data
 
 
+CLONE_ADVICE = ('Clone the repository as your login user without sudo (for example in your home '
+                'folder) and run ./setup.sh from there, or answer no to signed updates.')
+
+
+def account(uid):
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return f'UID {uid}'
+
+
+def require_owned_clone(checkout, uid):
+    """Explain the two common reasons hardened host Git refuses a checkout.
+
+    Host Git runs without user or system configuration, so its ownership check
+    cannot be relaxed by safe.directory and must not be. Report the cause
+    instead of Git's suppressed diagnostics.
+    """
+    git_dir = checkout / '.git'
+    try:
+        info = git_dir.lstat()
+    except FileNotFoundError:
+        info = None
+    if info is None or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+        raise updater.Blocked(f'{checkout} is not a Git clone, so its installer revision cannot be '
+                              f'verified. {CLONE_ADVICE}')
+    for path in (checkout, git_dir):
+        owner = path.stat().st_uid
+        if owner != uid:
+            raise updater.Blocked(f'{path} is owned by {account(owner)}, but setup is running as '
+                                  f'{account(uid)}; Git will not read it. {CLONE_ADVICE}')
+
+
 def current_revision(checkout, *, parent=Path('/var/tmp')):
+    require_owned_clone(checkout, os.geteuid())
     with tempfile.TemporaryDirectory(prefix='urfd-fresh-', dir=parent) as tmp:
         repo = updater.GitRepository(Path(tmp), 'file', reviewed_repo=checkout)
-        revision = repo.git('rev-parse', '--verify', 'HEAD^{commit}').strip().decode('ascii')
+        try:
+            revision = repo.git('rev-parse', '--verify', 'HEAD^{commit}').strip().decode('ascii')
+        except updater.Blocked as error:
+            raise updater.Blocked(f'Cannot read the installer revision from {checkout}: {error}. '
+                                  f'{CLONE_ADVICE}') from error
         if not updater.valid_sha(revision):
             raise updater.Blocked('Cannot identify the reviewed installer revision.')
         return revision
