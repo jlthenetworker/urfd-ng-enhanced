@@ -9,7 +9,7 @@ import configparser
 import os
 from pathlib import Path
 import sys
-from playwright.sync_api import sync_playwright, expect
+from playwright.sync_api import sync_playwright, expect, Error as PlaywrightError
 
 INI = Path('/usr/local/etc/urfd-ng/urfd.ini')
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else 'admin-screenshots')
@@ -87,35 +87,48 @@ def main():
             '#whitelist-callsign': 'N0CALL',
             '#whitelist-note': 'Example entry',
         }
+        def usable(field):
+            # Demo values are cosmetic; skip fields the page keeps disabled.
+            return field.count() == 1 and field.is_visible() and field.is_editable()
+
         for selector, value in demo.items():
             field = page.locator(selector)
-            if field.count() == 1 and field.is_visible():
-                field.fill(value)
+            if usable(field):
+                field.fill(value, timeout=5000)
         peers = page.locator('#sec-urf-peers')
         for field_id, value in (('urf-peer-callsign', 'URF123'), ('urf-peer-address', 'peer.example.org')):
             field = peers.locator('#' + field_id)
-            if field.count() == 1 and field.is_visible():
-                field.fill(value)
+            if usable(field):
+                field.fill(value, timeout=5000)
+            else:
+                print('[SKIP] demo value for', field_id, '(not editable)', flush=True)
         for letter in 'AB':
             box = peers.get_by_role('checkbox', name='Module ' + letter, exact=True)
-            if box.count() == 1 and box.is_visible():
-                box.check()
+            if box.count() == 1 and box.is_visible() and box.is_enabled():
+                box.check(timeout=5000)
 
         # Expand every collapsed section in the general configuration editor.
         general = page.locator('#sec-general-config')
         for summary in general.locator('details > summary').all():
             if summary.is_visible() and not summary.evaluate('(e) => e.parentElement.open'):
-                summary.click()
+                summary.click(timeout=5000)
 
         anchors = page.locator('nav.admin-index a').evaluate_all(
             'links => links.map(a => [a.getAttribute("href").slice(1), a.textContent.trim()])')
+        if not anchors:
+            anchors = page.locator('#admin-content [id^="sec-"]').evaluate_all(
+                'els => els.map(e => [e.id, (e.querySelector("h2,h3") || e).textContent.trim().slice(0, 40)])')
+        print('[INFO] sections:', ', '.join(a[0] for a in anchors), flush=True)
         for index, (section_id, label) in enumerate(anchors, start=2):
             section = page.locator('#' + section_id)
             if section.count() != 1 or not section.is_visible():
                 print('[SKIP]', section_id, 'hidden', flush=True)
                 continue
-            slug = ''.join(c if c.isalnum() else '-' for c in label.lower()).strip('-')
-            shoot(page, 'admin-%02d-%s' % (index, slug), section)
+            slug = ''.join(c if c.isalnum() else '-' for c in label.lower()).strip('-')[:40]
+            try:
+                shoot(page, 'admin-%02d-%s' % (index, slug), section)
+            except PlaywrightError as error:  # never swallows the password guard
+                print('[SKIP]', section_id, type(error).__name__, flush=True)
 
         # Whole page for reference and selection.
         shoot(page, 'admin-99-full-page', full=True)
