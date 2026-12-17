@@ -31,23 +31,23 @@ A previous Ubuntu 24.04 snapshot compiled and started on 1 vCPU, about 1 GiB RAM
 <details>
 <summary>See the enhanced Admin portal</summary>
 
-These are screenshots from earlier builds. Some controls may look different in your checkout.
+Captured from a fresh demo install (callsign URF999, example hosts only). Password fields are shown empty.
 
-<img width="2836" height="1414" alt="Enhanced Admin portal screenshot 1" src="https://github.com/user-attachments/assets/f95b7003-51d1-4443-b096-b021eb2549f2" />
+<img width="2880" height="1800" alt="Enhanced Admin portal: Admin overview with section index" src="docs/images/admin-overview.png" />
 
-<img width="2896" height="1418" alt="Enhanced Admin portal screenshot 2" src="https://github.com/user-attachments/assets/434d7b84-7bfe-419c-8eeb-b2e0644edbba" />
+<img width="1920" height="520" alt="Enhanced Admin portal: Talkgroups" src="docs/images/admin-talkgroups.png" />
 
-<img width="2906" height="890" alt="Enhanced Admin portal screenshot 3" src="https://github.com/user-attachments/assets/66ecbc8d-d774-4e0a-ad96-925bcd08f7a2" />
+<img width="1920" height="868" alt="Enhanced Admin portal: URF Peer Links" src="docs/images/admin-urf-peer-links.png" />
 
-<img width="2914" height="916" alt="Enhanced Admin portal screenshot 4" src="https://github.com/user-attachments/assets/8e5b55e5-66f1-406c-b931-c9bca627faa6" />
+<img width="1920" height="870" alt="Enhanced Admin portal: XLX Peer Links" src="docs/images/admin-xlx-peer-links.png" />
 
-<img width="2908" height="1118" alt="Enhanced Admin portal screenshot 5" src="https://github.com/user-attachments/assets/1f316968-8635-499c-a1fe-6ea6d9daad4e" />
+<img width="1920" height="1172" alt="Enhanced Admin portal: Access lists" src="docs/images/admin-access-lists.png" />
 
-<img width="2884" height="1414" alt="Enhanced Admin portal screenshot 6" src="https://github.com/user-attachments/assets/42c73fc7-b893-4843-bb2f-0396f1c0d763" />
+<img width="1920" height="460" alt="Enhanced Admin portal: Credentials" src="docs/images/admin-credentials.png" />
 
-<img width="2338" height="1202" alt="Enhanced Admin portal screenshot 7" src="https://github.com/user-attachments/assets/2ba431a2-de53-4e09-bf56-524302e92ddc" />
+<img width="1920" height="658" alt="Enhanced Admin portal: DMR networks" src="docs/images/admin-dmr-networks.png" />
 
-<img width="2890" height="950" alt="Enhanced Admin portal screenshot 8" src="https://github.com/user-attachments/assets/c04c9408-ead4-40f9-a90b-cc3958329cd3" />
+<img width="1920" height="1100" alt="Enhanced Admin portal: Maintenance and signed updates" src="docs/images/admin-maintenance.png" />
 
 </details>
 
