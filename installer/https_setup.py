@@ -6,11 +6,17 @@ HOOK=Path('/etc/letsencrypt/renewal-hooks/deploy/urf-review-web-reload.sh')
 CERTROOT=Path('/etc/letsencrypt')
 APT_CERTBOT='/usr/bin/certbot'
 
-def validate(host,email):
+def validate_host(host):
     if len(host)>253 or not re.fullmatch(r'(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?',host):
         raise ValueError('Enter a valid public DNS hostname')
+
+def validate_email(email):
     if not re.fullmatch(r'[A-Za-z0-9.!#$%&*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}',email) or len(email)>254:
         raise ValueError('Enter a valid certificate contact email')
+
+def validate(host,email):
+    validate_host(host)
+    validate_email(email)
 
 def ensure_certbot(run):
     # This installer relies on the APT package's certbot.timer and renewal hook layout.
