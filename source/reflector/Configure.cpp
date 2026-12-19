@@ -1592,6 +1592,10 @@ std::string line;
 	{
 		if (GetBoolean(g_Keys.xlxpeer.enable))
 		{
+			// installer-generated INIs only write "Enable = false" in this section,
+			// so an enabled section without a Port line uses the documented default
+			if (!data.contains(g_Keys.xlxpeer.port))
+				data[g_Keys.xlxpeer.port] = 10002U;
 			isDefined(ErrorLevel::fatal, JXLXPEER, JPORT, g_Keys.xlxpeer.port, rval);
 		}
 	}
