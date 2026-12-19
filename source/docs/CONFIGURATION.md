@@ -103,7 +103,7 @@ URL = https://radioid.net/static/user.csv, http://www.pistar.uk/downloads/DMRIds
 - **Formats**: fields may be separated by `;`, `,` or a tab, so radioid.net CSV, Pi-Star `DMRIds.dat` and xlxapi all work; lines not starting with an ID (a CSV header) are skipped. xlxapi carries no names, so it comes last.
 - **Cache**: every complete download is kept as `<FilePath>.cache`. At start the cache is loaded first and replaced when a download is complete; with no source answering it stays, so the database is never empty because a directory is slow or down. With `Mode = both`, `FilePath` holds your own additional entries and is never overwritten.
 - No second publisher of the YSF TX/RX data is known, so there the cache is the only fallback; missing YSF frequencies only affect Wires-X frequency reporting.
-- NXDN IDs not in the NXDN database are looked up in the DMR database (many operators use their DMR ID for NXDN).
+- NXDN IDs not in the NXDN database are looked up in the DMR database (many operators use their DMR ID for NXDN). Voice from an ID found in neither is dropped (`NXDN: dropping voice from unknown ID … (no fallback)`), so the installer turns on `Mode = both` with `URL = https://radioid.net/static/nxdn.csv` and `RefreshMin = 1440` in `[NXDN ID DB]` when NXDN is selected. On an older install with an empty file-only NXDN database, add those three keys and restart urfd.
 
 ### Files
 
