@@ -22,6 +22,17 @@ class ConfigTests(unittest.TestCase):
                 })
                 self.assertEqual(files['dmrid.dat'], '')
 
+    def test_nxdn_protocol_enables_directory_and_keeps_local_data(self):
+        # Issue #51: an empty file-only NXDN database drops every NXDN voice stream.
+        files = self.gen(protocols=('M17', 'NXDN'), nxdn_id=123, data_dir='/custom/urf')
+        config = parse(files['urfd.ini'])
+        self.assertEqual(dict(config['NXDN ID DB']), {
+            'Mode': 'both', 'URL': 'https://radioid.net/static/nxdn.csv',
+            'RefreshMin': '1440', 'FilePath': '/custom/urf/nxdn.dat',
+        })
+        self.assertEqual(files['nxdn.dat'], '')
+        self.assertEqual(dict(config['DMR ID DB']), {'Mode': 'file', 'FilePath': '/custom/urf/dmrid.dat'})
+
     def test_other_lookup_defaults_remain_file_only(self):
         for protocols in (('M17',), ('MMDVM',)):
             with self.subTest(protocols=protocols):

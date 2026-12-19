@@ -64,6 +64,7 @@ def generate(callsign, url, modules='A', protocols=('M17',), bind='127.0.0.1', e
     if p25_id is not None: sections['P25']['ReflectorID']=p25_id
     if nxdn_id is not None: sections['NXDN']['ReflectorID']=nxdn_id
     for name in ('XLXPeer','G3','USRP','SVXServer','SvxReflector','OpenBridge','MMDVMClient','DCSClient','DExtraClient','DPlusClient','YSFClient'): sections[name]={'Enable':'false'}
+    sections['XLXPeer']['Port']='10002'
     sections.update(Admin={'Enable':'true','Port':10101,'BindingAddress':'127.0.0.1','User':'admin','Password':admin_password},WebSocket={'Enable':'true','Port':10102,'BindingAddress':'127.0.0.1'},Dashboard={'Admin':'true','LinksIP':'HideIP','PeersIP':'HideIP'},Credentials={'Backend':'ini'})
     files={'PidPath':'urfd.pid','WhitelistPath':'urfd.whitelist','BlacklistPath':'urfd.blacklist','InterlinkPath':'urfd.interlink','G3TerminalPath':'urfd.terminal'}
     sections['Files']={k:data_dir+'/'+v for k,v in files.items()}
@@ -73,6 +74,9 @@ def generate(callsign, url, modules='A', protocols=('M17',), bind='127.0.0.1', e
     if 'MMDVM' in protocols or 'DMRPlus' in protocols:
         # The reflector fetches and caches the directory; keep local entries usable.
         sections['DMR ID DB'].update(Mode='both', URL='https://radioid.net/static/user.csv', RefreshMin=1440)
+    if 'NXDN' in protocols:
+        # NXDN voice from IDs missing in this directory is dropped, so an empty file-only DB mutes all users.
+        sections['NXDN ID DB'].update(Mode='both', URL='https://radioid.net/static/nxdn.csv', RefreshMin=1440)
     out['urfd.ini']='\n'.join('['+k+']\n'+'\n'.join(f'{a} = {b}' for a,b in v.items())+'\n' for k,v in sections.items())
     if tc_modules: out['tcd.ini']=f'ServerAddress = {tc_host}\nPort = 10100\nModules = {tc_modules}\nPassword = {tc_secret}\nMonitor = false\n'
     out['health-policy.json']=json.dumps({'required_transcoder_sessions':sessions,'required_bridge_names':[],'activation_allowed':False},indent=2)+'\n'
