@@ -64,6 +64,7 @@ def generate(callsign, url, modules='A', protocols=('M17',), bind='127.0.0.1', e
     if p25_id is not None: sections['P25']['ReflectorID']=p25_id
     if nxdn_id is not None: sections['NXDN']['ReflectorID']=nxdn_id
     for name in ('XLXPeer','G3','USRP','SVXServer','SvxReflector','OpenBridge','MMDVMClient','DCSClient','DExtraClient','DPlusClient','YSFClient'): sections[name]={'Enable':'false'}
+    sections['XLXPeer']['Port']='10002'
     sections.update(Admin={'Enable':'true','Port':10101,'BindingAddress':'127.0.0.1','User':'admin','Password':admin_password},WebSocket={'Enable':'true','Port':10102,'BindingAddress':'127.0.0.1'},Dashboard={'Admin':'true','LinksIP':'HideIP','PeersIP':'HideIP'},Credentials={'Backend':'ini'})
     files={'PidPath':'urfd.pid','WhitelistPath':'urfd.whitelist','BlacklistPath':'urfd.blacklist','InterlinkPath':'urfd.interlink','G3TerminalPath':'urfd.terminal'}
     sections['Files']={k:data_dir+'/'+v for k,v in files.items()}

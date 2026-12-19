@@ -55,6 +55,8 @@ jobs:
         run: |
           cp source/config/urfd.mk source/reflector/urfd.mk
           make -C source/reflector -j1 DHT=false CRED_SQLITE=false CRED_MYSQL=false CRED_PGSQL=false urfd inicheck
+      - name: Optional listener port defaults
+        run: python3 tests/optional_listener_port_defaults.py source/reflector/inicheck
       - name: Loopback URF peer links
         run: |
           sudo unshare --net sh -ec '
