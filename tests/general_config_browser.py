@@ -135,7 +135,7 @@ def check_general_config(browser):
         expect(name).to_have_value('Saved name')
         assert 'restart' in dialogs[-1].lower(), dialogs
         assert count == page.evaluate("fixture.calls.filter(c => c.command === 'general_config_edit').length")
-        name.fill('Renamed & live')
+        name.fill('Mixed save')
         confirm[0] = True
         save.click()
         expect(status).to_contain_text('Restart the reflector')
@@ -143,7 +143,7 @@ def check_general_config(browser):
         assert last['action'] == 'apply', last
         assert sorted(c['key'] for c in last['changes']) == ['DescriptionA', 'Modules'], last
         assert 'live settings in this save also wait' in dialogs[-1].lower(), dialogs
-        assert page.evaluate('fixture.savedName') == 'Renamed & live'
+        assert page.evaluate('fixture.savedName') == 'Mixed save'
         assert not errors, errors
         print('[PASS] One-click live save, running readback, draft recovery and restart-required save to active INI', flush=True)
 
