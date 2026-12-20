@@ -241,8 +241,6 @@ tr.live td { background: color-mix(in srgb, var(--lcd) 18%, transparent); }
 .pager button { min-width: 2.2rem; }
 .pager button[aria-current="page"] { background: var(--ink); color: var(--panel); }
 .pager button:disabled { opacity: 0.4; cursor: default; }
-#software-update-request:disabled { opacity: 0.5; cursor: not-allowed; }
-#software-update-details { overflow-wrap: anywhere; }
 
 /* Module list */
 details.nodes summary { cursor: pointer; color: var(--graphite); font-size: var(--fs-xs); }

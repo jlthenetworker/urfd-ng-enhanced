@@ -13,26 +13,14 @@ The native update test verifies automatic rollback after a caught health-check f
 
 Use a matching trusted source checkout for verification. Never edit the manifest just to suppress a mismatch. Keep the private rollback backup until recovery has been independently confirmed. These manual steps are guidance, not an automated or runtime-verified power-loss recovery procedure.
 
-## Interrupted signed updates
+## Retired signed Admin updater
 
-Stop future timer launches, let any active worker finish, and preserve a private VM or disk snapshot. Inspect `/var/lib/urf-config-supervisor/approved-update/attempt.json` locally. Before stopping services, the updater records the exact backup name and inventory checksum and binds both the previous and intended software receipts to the attempted Git revisions. If the attempt stopped before this checkpoint, only the previously enrolled receipt can be accepted. Do not delete or replace this journal, reset approval history, or guess the backup based on timestamp.
-
-For a managed nginx install, use the managed recovery guidance above. On an enrolled Lighttpd install, keep Lighttpd, the supervisor, INI, certificates, and routing in place; do not apply the wizard procedure. Before recording recovery, verify the reflector is healthy and the dashboard and `/ws` connection work. Get assistance if files are mixed, operator data changed, or the exact prepared backup or receipt cannot be established.
-
-With the installed revision independently inspected, use the [`reconcile` command](APPROVED-UPDATES.md#stop-updates-or-investigate-a-failure). The worker checks that revision's exact receipt against the attempt and validates the backup when a checkpoint exists. It does not copy files, restart services, or retry the failed candidate. Keep the private evidence if the command refuses.
-
-## Interrupted Lighttpd first install
-
-Do not use the wizard's manifest restoration steps on a Lighttpd installation. Stop future updater launches, let any active updater finish, and preserve a private VM or disk snapshot. Do not remove the update journal, reset approval history, create a manifest, or reinstall the web server to bypass a refusal.
-
-Inspect `/var/lib/urf-config-supervisor/approved-update/bootstrap.json` locally for the exact candidate, approval, and backup identity. If the journal names a backup, the updater will validate that specific backup and its SHA-256 inventory, not the newest directory. Check that the reflector and Lighttpd are healthy and that `/urf/` and the `/ws` connection still work. If the files or live state are mixed, unknown, or unhealthy, stop and get assistance restoring a verified snapshot or exact backup before proceeding. Do not publish the journal or private backup.
-
-When inspection establishes that the prior software is back, use `--outcome restored`; if the exact candidate is healthy and its new receipt exists, use `--outcome installed` instead. Replace the values with those recorded in the journal:
+The signed Admin software updater has been removed from URFD-NG Enhanced. Hosts that previously opted in may still have its timer and files installed. They are not used by the dashboard any more and can be disabled locally:
 
 ```sh
-sudo /usr/bin/python3 -I -B /usr/local/lib/urfd-ng/approved_updates.py recover-lighttpd \
-  --candidate ATTEMPTED_COMMIT_SHA --approval ATTEMPTED_APPROVAL_OID \
-  --outcome restored --confirm 'INSPECTED LIGHTTPD'
+sudo systemctl disable --now urf-approved-update.timer urf-approved-update.service
+sudo rm -f /etc/systemd/system/urf-approved-update.timer /etc/systemd/system/urf-approved-update.service
+sudo systemctl daemon-reload
 ```
 
-This command verifies the selected outcome; it does not restore files or restart a service. `restored` leaves the host unenrolled without assigning the old software a Git revision. `installed` records the verified candidate and enrolls manual mode without enabling the timer. Both keep the approval floor and retire the attempted commit. A refusal retains the journal and backup for investigation.
+Keep `/var/lib/urf-config-supervisor/approved-update/` if you are investigating a past attempt; otherwise it may be archived privately. Update software from a trusted checkout with `./update.sh` instead.

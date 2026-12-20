@@ -24,8 +24,6 @@ from configure import generate, PORTS, validate_admin_password
 import https_setup as tls
 
 ROOT = Path(__file__).resolve().parents[1]
-UPDATE_PUBLISHER_KEY = ROOT / 'installer' / 'update-publisher.pub'
-UPDATE_PUBLISHER_FINGERPRINT = 'SHA256:pP1tA9wp+lzQV9l6Ks2x87AJCUoRBgemzwyUEO6sryo'
 DATA = Path('/usr/local/etc/urfd-ng')
 STATE = Path('/var/lib/urf-config-supervisor')
 WEB = Path('/usr/local/share/urfd-ng/dashboard')
@@ -36,7 +34,6 @@ NGCONF = Path('/etc/urf-review-nginx.conf')
 UNITDIR = Path('/etc/systemd/system')
 UNITS = ('urfd-ng.service', 'urf-review-web.service', 'urf-config-supervisor.service')
 PKGS = 'build-essential nlohmann-json3-dev libcurl4-gnutls-dev libopus-dev libssl-dev libwebsockets-dev pkg-config python3 iproute2 nginx time'
-UPDATER_PKGS = 'bubblewrap libseccomp2 curl openssh-client util-linux'
 SERVICE_POLICY = Path('/usr/sbin/policy-rc.d')
 REFLECTOR_UNIT = '''[Unit]
 Description=Enhanced URF reflector (native review)
@@ -268,10 +265,9 @@ def assert_fresh():
     for port in (8080,10101,10102):
         with socket.socket() as sock: sock.bind(('127.0.0.1',port))
 
-def ensure_prerequisites(*, approved_updates=False):
+def ensure_prerequisites():
     missing = []
-    packages = PKGS + (' ' + UPDATER_PKGS if approved_updates else '')
-    for package in packages.split():
+    for package in PKGS.split():
         status = subprocess.run(['/usr/bin/dpkg-query', '-W', '-f=${db:Status-Status}', package],
                                 capture_output=True, text=True, timeout=10)
         if status.returncode != 0 or status.stdout != 'installed':
@@ -429,99 +425,6 @@ def verify_dashboard(dashboard, *, port=8080):
         server.close()
 
 
-def check_updater_units(units, *, installed=False, partial=False):
-    for unit in units:
-        try:
-            result = run('/usr/bin/systemctl', 'show', unit, '--all',
-                         '--property=LoadState,ActiveState,UnitFileState,Job,FragmentPath,DropInPaths',
-                         capture_output=True, text=True, timeout=10)
-        except subprocess.CalledProcessError as exc:
-            if installed or exc.returncode != 1:
-                raise
-            result = exc
-        output = result.stdout
-        if not isinstance(output, str):
-            raise RuntimeError('Could not read updater unit state: ' + unit)
-        fields = {}
-        for line in output.splitlines():
-            name, sep, value = line.partition('=')
-            if not sep or name in fields:
-                raise RuntimeError('Unexpected updater unit state: ' + unit)
-            fields[name] = value
-        expected = {'LoadState': 'not-found', 'UnitFileState': '', 'FragmentPath': ''}
-        if installed or (partial and fields.get('LoadState') == 'loaded'):
-            expected.update(LoadState='loaded', FragmentPath=str(UNITDIR/unit),
-                            UnitFileState='disabled' if unit.endswith('.timer') else 'static')
-        if (fields.get('ActiveState') != 'inactive' or fields.get('Job', '') not in ('', '0')
-                or fields.get('DropInPaths') or any(fields.get(k, '') != v for k, v in expected.items())
-                or (not installed and not partial and os.path.lexists(UNITDIR/unit))):
-            raise RuntimeError('Existing or uncertain updater service: ' + unit)
-
-
-def fresh_updater():
-    import approved_update_transaction as transaction
-    from approved_updates import Native, State, Worker
-    return Worker(State(), None, Native(transaction))
-
-
-def enroll_fresh_updater(revision, pin, *, receipt=None, resume=False):
-    import upgrade_provision as provisioning
-
-    def provision():
-        check_updater_units(provisioning.UNITS, partial=True)
-        provisioning.provision(ROOT)
-        run('/usr/bin/systemctl', 'daemon-reload')
-        check_updater_units(provisioning.UNITS, installed=True)
-
-    fresh_updater().finish_fresh_enrollment(revision, pin, provision, receipt=receipt, resume=resume)
-
-
-def start_fresh_updater_timer():
-    timer = 'urf-approved-update.timer'
-    systemctl = '/usr/bin/systemctl'
-    try:
-        run(systemctl, 'enable', '--now', timer)
-        run(systemctl, 'is-enabled', '--quiet', timer)
-        run(systemctl, 'is-active', '--quiet', timer)
-    except (OSError, subprocess.SubprocessError) as exc:
-        try:
-            run(systemctl, 'disable', '--now', timer)
-        except (OSError, subprocess.SubprocessError):
-            cleanup = 'Could not stop and disable the timer; inspect its state on the host.'
-        else:
-            cleanup = 'Requested timer stop and disable; inspect the systemd error above.'
-        raise RuntimeError('Reflector was installed and manual enrollment completed, but timer activation failed. '
-                           + cleanup + ' Do not rerun the fresh installer.') from exc
-
-
-def run_approved_snapshot(args, revision, key, *, identity=None):
-    from approved_updates import clean_env, trusted_parents
-    from fresh_update_source import root_owned_clone, snapshot
-
-    if os.geteuid() != 0:
-        raise RuntimeError('Fresh updater opt-in and recovery need a root login on the native host.')
-    if identity is not None and root_owned_clone(ROOT):
-        # Issue #35: a sudo-made clone (for example in /opt) is read by root's
-        # hardened Git, not by the login user, so Git's ownership check holds.
-        identity = None
-    if identity is None:
-        trusted_parents(ROOT / '.git')
-    # Re-import the wizard and every local helper from the private snapshot.
-    # The outer installer is only the trusted launcher, not a build input.
-    with snapshot(ROOT, revision, identity=identity) as source:
-        snapshot_key = (source / 'installer' / UPDATE_PUBLISHER_KEY.name
-                        if key == UPDATE_PUBLISHER_KEY else key.absolute())
-        env = clean_env(source.parent, Path('/var/tmp'))
-        if 'SUDO_UID' in os.environ:
-            env['SUDO_UID'] = os.environ['SUDO_UID']
-        code = ('import sys; sys.path.insert(0, sys.argv.pop(1)); '
-                'import wizard; wizard.entrypoint(snapshot=True)')
-        return subprocess.run(['/usr/bin/python3', '-I', '-S', '-B', '-c', code,
-                               str(source / 'installer'), *args,
-                               '--approved-update-signing-key', str(snapshot_key)],
-                              cwd=source, env=env).returncode
-
-
 INSTALL_PHRASE = 'INSTALL ON FRESH VM'
 
 
@@ -539,22 +442,11 @@ def confirm_install():
             print(f'Invalid entry: type {INSTALL_PHRASE} exactly to continue, or no to cancel. Please try again.')
 
 
-def install(options, https=None, *, admin_password_socket=None, approved_update=None,
-            enable_approved_update_timer=False):
-    enrollment = None
+def install(options, https=None, *, admin_password_socket=None):
     assert_fresh()
     if https: tls.preflight(*https)
     if not confirm_install():
         print('Cancelled; nothing installed.'); return
-    if approved_update is not None:
-        import upgrade_provision as provisioning
-        from approved_updates import public_key, valid_sha
-        revision, key, fingerprint = approved_update
-        if not valid_sha(revision) or not fingerprint:
-            raise RuntimeError('Approved updates require the exact full lowercase installed commit and verified publisher fingerprint.')
-        pin = public_key(key, expected_fingerprint=fingerprint)
-        enrollment = revision, pin
-        check_updater_units(provisioning.UNITS)
     for proto in options['protocols']:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.bind((options.get('bind','127.0.0.1'), PORTS[proto]))
@@ -567,10 +459,7 @@ def install(options, https=None, *, admin_password_socket=None, approved_update=
     files = generate(**options, admin_password=password)
     del password
     assert_fresh()
-    ensure_prerequisites(approved_updates=enrollment is not None)
-    if enrollment is not None:
-        import upgrade_provision as provisioning
-        provisioning.preflight(ROOT)
+    ensure_prerequisites()
     if https: tls.ensure_certbot(run)
     created=[]; started=[]
     def file(p,b,mode):
@@ -640,7 +529,7 @@ def install(options, https=None, *, admin_password_socket=None, approved_update=
                 print('[PASS] Public HTTPS and renewal hook installed')
             run('systemctl','enable',*UNITS)
             import maintenance
-            receipt = maintenance.record(transaction=enrollment is not None)
+            maintenance.record()
             created.append(maintenance.MANIFEST)
             print('[PASS] Dashboard and monitor healthy; activation remains disabled')
             if https: print('Public dashboard: https://'+https[0]+'/?show=admin')
@@ -660,19 +549,7 @@ def install(options, https=None, *, admin_password_socket=None, approved_update=
             subprocess.run(['systemctl','daemon-reload'],check=False)
             print('Installation failed. Newly created configuration/state retained privately for diagnosis; no automatic retry. HTTPS certificates, ACME directories and Certbot timer may remain.',file=sys.stderr)
             raise
-    if enrollment is not None:
-        try:
-            enroll_fresh_updater(*enrollment, receipt=receipt)
-        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
-            raise RuntimeError('Reflector was installed, but approved updater setup did not finish cleanly. '
-                               'The installer neither started nor enabled the timer. The policy may already exist. '
-                               'Do not rerun the fresh installer; use ./setup.sh --approved-update-state. '
-                               'Updater diagnostic: ' + str(exc)) from None
-        if enable_approved_update_timer:
-            start_fresh_updater_timer()
-            print('Approved updates enrolled in manual mode and the timer is active. Apply updates from Admin.')
-        else:
-            print('Approved updates enrolled in manual mode. The timer was not started or enabled.')
+
 
 def choose_setup_args() -> list[str] | None:
     choices = {
@@ -695,38 +572,17 @@ def choose_setup_args() -> list[str] | None:
         print(f'Invalid entry: {reply!r} is not a listed setup type. Choose a number from 0 through 5.')
 
 
-def choose_update_enrollment():
-    if not ask_yes_no('Enable signed software updates from Admin?', 'no'):
-        return []
-
-    print('Signed updates are checked on a schedule and installed only after you approve them in Admin.')
-    from fresh_update_source import current_revision
-    revision = current_revision(Path(__file__).resolve().parents[1])
-    return [f'--approved-update-installed={revision}',
-            f'--approved-update-signing-key={UPDATE_PUBLISHER_KEY}',
-            f'--approved-update-fingerprint={UPDATE_PUBLISHER_FINGERPRINT}',
-            '--enable-approved-update-timer']
-
-
-def main(argv: list[str] | None = None, *, snapshot=False):
+def main(argv: list[str] | None = None):
     p=argparse.ArgumentParser(description=__doc__)
     action = p.add_mutually_exclusive_group()
     action.add_argument('--install',action='store_true',help='install on a fresh Ubuntu VM')
-    action.add_argument('--approved-update-state',action='store_true',help='read local enrollment records; no update check')
-    action.add_argument('--resume-approved-update',action='store_true',help='resume interrupted fresh updater setup only')
     p.add_argument('--https',action='store_true',help='optional public HTTPS dashboard; requires DNS and certbot for install')
     p.add_argument('--public-radio',action='store_true',help='enable public IPv4 radio listeners; explicit external address required')
     p.add_argument('--mmdvm-default-module',help='startup module for new hotspots, or none (default: D if enabled, otherwise first entered module)')
     p.add_argument('--require-hotspot-passwords',action='store_true',help='require passwords on the incoming MMDVM listener')
-    p.add_argument('--approved-update-installed',help='opt in with the exact full commit of this trusted checkout')
-    p.add_argument('--approved-update-signing-key',type=Path,help='trusted publisher SSH public key file')
-    p.add_argument('--approved-update-fingerprint',help='publisher SSH SHA256 fingerprint verified out of band')
-    p.add_argument('--enable-approved-update-timer', action='store_true',
-                   help='start and enable the updater timer after successful fresh manual enrollment (default: off)')
     p.add_argument('--output',type=Path,default=Path('private-install-preview'))
     p.add_argument('--admin-password-socket',help=argparse.SUPPRESS)
     args = sys.argv[1:] if argv is None else argv
-    interactive_enrollment = False
     if not args and sys.stdin.isatty():
         args = choose_setup_args()
         if args is None:
@@ -734,21 +590,9 @@ def main(argv: list[str] | None = None, *, snapshot=False):
             return
         if '--install' in args:
             require_password_terminal()
-            enrollment = choose_update_enrollment()
-            args += enrollment
-            interactive_enrollment = bool(enrollment)
     a=p.parse_args(args)
-    policy = (a.approved_update_installed, a.approved_update_signing_key, a.approved_update_fingerprint)
-    opt_in = any(value is not None for value in policy)
-    if a.enable_approved_update_timer and not (a.install and all(policy)):
-        p.error('--enable-approved-update-timer requires --install and all three --approved-update-* inputs.')
-    if ((opt_in and (not (a.install or a.resume_approved_update) or not all(policy)))
-            or (a.resume_approved_update and not opt_in)):
-        p.error('Provide all three --approved-update-* inputs with --install or --resume-approved-update.')
     if a.admin_password_socket is not None and (not a.install or os.geteuid() != 0):
         p.error('Invalid installer handoff; run ./setup.sh without sudo from your login shell.')
-    if opt_in and os.geteuid() != 0 and not interactive_enrollment:
-        raise RuntimeError('Fresh updater opt-in and recovery need a root login on the native host.')
     if a.install and sys.stdin.isatty() and a.admin_password_socket is None:
         require_password_terminal()
         if os.geteuid() != 0:
@@ -757,29 +601,6 @@ def main(argv: list[str] | None = None, *, snapshot=False):
                 raise SystemExit(rc if rc > 0 else 128 - rc)
             return
     os.umask(0o077)
-    if a.approved_update_state:
-        if os.geteuid() != 0:
-            raise RuntimeError('Reading approved updater state requires root.')
-        from approved_updates import State, Worker
-        print(json.dumps(Worker(State(), None, None).enrollment_status(), sort_keys=True))
-        return
-    if opt_in and not snapshot:
-        if a.admin_password_socket is not None:
-            import pwd
-
-            uid = admin_handoff_uid(a.admin_password_socket)
-            rc = run_approved_snapshot(args, policy[0], policy[1], identity=(uid, pwd.getpwuid(uid).pw_gid))
-        else:
-            rc = run_approved_snapshot(args, policy[0], policy[1])
-        if rc:
-            raise SystemExit(rc if rc > 0 else 128 - rc)
-        return
-    if a.resume_approved_update:
-        from approved_updates import public_key
-        revision, key, fingerprint = policy
-        enroll_fresh_updater(revision, public_key(key, expected_fingerprint=fingerprint), resume=True)
-        print('Approved updates enrolled in manual mode. The timer was not started or enabled.')
-        return
     print('Prerequisite packages (fresh VM only): '+PKGS)
     if a.install:
         print('Setup installs missing prerequisites through APT after you confirm.')
@@ -806,14 +627,8 @@ def main(argv: list[str] | None = None, *, snapshot=False):
         print('MMDVM hotspot passwords:', 'required' if a.require_hotspot_passwords else 'not required; DMR ID lookup still required')
     print('Public radio listeners requested.' if a.public_radio else 'No public radio listeners.')
     print('No transcoder, directory registration, external bridges or activation.')
-    if opt_in:
-        print('Approved updater dependencies installed if missing: ' + UPDATER_PKGS)
-        print('Approved updates: provision the trusted publisher and enroll manual mode; ' + (
-            'enable and start the timer after enrollment.' if a.enable_approved_update_timer else 'leave the timer off.'))
     if a.install:
-        install(options, https, admin_password_socket=a.admin_password_socket,
-                approved_update=policy if opt_in else None,
-                enable_approved_update_timer=a.enable_approved_update_timer)
+        install(options, https, admin_password_socket=a.admin_password_socket)
     else:
         if ask_yes_no('Create private preview files? (yes/no)','no'):
             preview(options,a.output)
@@ -821,8 +636,8 @@ def main(argv: list[str] | None = None, *, snapshot=False):
                 write_new(a.output/'nginx-https.conf.example',tls.nginx_config(NGINX,https[0],True))
                 write_new(a.output/'renewal-hook.example',tls.hook(https[0]))
         else: print('Cancelled; nothing written.')
-def entrypoint(*, snapshot=False):
-    try: main(snapshot=snapshot)
+def entrypoint():
+    try: main()
     except KeyboardInterrupt:
         print('\nCancelled by operator; setup stopped.', file=sys.stderr); sys.exit(130)
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, EOFError) as e:

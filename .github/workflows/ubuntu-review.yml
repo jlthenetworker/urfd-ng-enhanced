@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       native_install:
-        description: Also test native install, update, uninstall and the legacy Lighttpd upgrade (disposable hosted runners)
+        description: Also test native install, update and uninstall (disposable hosted runners)
         type: boolean
         default: false
       capture_screenshots:
@@ -21,35 +21,15 @@ jobs:
         with:
           persist-credentials: false
       - name: Prerequisites
-        env:
-          URF_APPROVED_UPDATE_HOSTED_SANDBOX: '1'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential nlohmann-json3-dev libcurl4-gnutls-dev libopus-dev libssl-dev libwebsockets-dev pkg-config python3 iproute2 nginx time bubblewrap apparmor-profiles curl git openssh-client
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_EVENT_NAME,RUNNER_OS,ImageOS,URF_APPROVED_UPDATE_HOSTED_SANDBOX \
-            /usr/bin/python3 -I -B tests/approved_update_hosted_runner.py
+          sudo apt-get install -y build-essential nlohmann-json3-dev libcurl4-gnutls-dev libopus-dev libssl-dev libwebsockets-dev pkg-config python3 iproute2 nginx time
           sudo systemctl disable --now nginx
       - name: Regression tests
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/urf-regression.log"
-          # Bubblewrap and offline Git boundary tests require a non-root identity.
-          sudo python3 -B - <<'PY' 2>&1 | tee "$log"
-          import unittest
-
-          def tests(suite):
-              for item in suite:
-                  if isinstance(item, unittest.TestSuite):
-                      yield from tests(item)
-                  else:
-                      yield item
-
-          unprivileged = ('test_approved_updates.', 'test_approved_update_transaction.SandboxTests.')
-          suite = unittest.defaultTestLoader.discover('tests')
-          selected = [test for test in tests(suite) if not test.id().startswith(unprivileged)]
-          raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(selected)).wasSuccessful())
-          PY
-          PYTHONPATH=tests python3 -B -m unittest -v test_approved_updates test_approved_update_transaction.SandboxTests 2>&1 | tee -a "$log"
+          sudo python3 -B -m unittest discover -v -s tests 2>&1 | tee "$log"
           ! grep -E 'skipped[= ]|\.\.\. skipped' "$log"
       - name: Native compilation
         run: |
@@ -78,13 +58,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Prerequisites
-        env:
-          URF_APPROVED_UPDATE_HOSTED_SANDBOX: '1'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential nlohmann-json3-dev libcurl4-gnutls-dev libopus-dev libssl-dev libwebsockets-dev pkg-config python3 iproute2 nginx time bubblewrap apparmor-profiles curl git openssh-client openssl ca-certificates
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_EVENT_NAME,RUNNER_OS,ImageOS,URF_APPROVED_UPDATE_HOSTED_SANDBOX \
-            /usr/bin/python3 -I -B tests/approved_update_hosted_runner.py
+          sudo apt-get install -y build-essential nlohmann-json3-dev libcurl4-gnutls-dev libopus-dev libssl-dev libwebsockets-dev pkg-config python3 iproute2 nginx time openssl ca-certificates
           sudo systemctl disable --now nginx
       - name: Secure installation parents on disposable hosted runner
         run: |
@@ -113,13 +89,6 @@ jobs:
             python3 tests/urf_peer_links_smoke.py /usr/local/bin/urfd-ng
             python3 tests/module_names_smoke.py /usr/local/bin/urfd-ng
           '
-      - name: Signed native update, rollback and isolated loopback HTTPS
-        timeout-minutes: 10
-        env:
-          URF_APPROVED_UPDATE_HOSTED: '1'
-        run: |
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_EVENT_NAME,RUNNER_OS,ImageOS,URF_APPROVED_UPDATE_HOSTED \
-            /usr/bin/python3 -I -B tests/approved_update_hosted.py
       - name: Verify native services and update
         run: |
           sudo systemctl is-active urfd-ng urf-review-web urf-config-supervisor
@@ -177,43 +146,3 @@ jobs:
           ! systemctl is-active --quiet urfd-ng
           ! systemctl is-active --quiet urf-review-web
           ! systemctl is-active --quiet urf-config-supervisor
-  native-lighttpd:
-    name: Native Lighttpd legacy layout (${{ matrix.scenario }})
-    if: github.event_name == 'workflow_dispatch' && inputs.native_install
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - scenario: signed install, apply and rollback
-            mode: accept
-          - scenario: bundled upgrade from activation-capable supervisor
-            mode: accept-upgrade
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Prepare guarded disposable runner and install prerequisites
-        env:
-          URF_APPROVED_UPDATE_HOSTED_LIGHTTPD: '1'
-          URF_APPROVED_UPDATE_HOSTED_SANDBOX: '1'
-        run: |
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_EVENT_NAME,RUNNER_OS,ImageOS,URF_APPROVED_UPDATE_HOSTED_LIGHTTPD \
-            /usr/bin/python3 -I -B tests/approved_update_hosted_lighttpd.py prepare-packages
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential nlohmann-json3-dev libcurl4-gnutls-dev libopus-dev libssl-dev libwebsockets-dev pkg-config python3 iproute2 lighttpd lighttpd-mod-openssl bubblewrap apparmor-profiles git curl openssh-client openssl ca-certificates libseccomp2
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_EVENT_NAME,RUNNER_OS,ImageOS,URF_APPROVED_UPDATE_HOSTED_SANDBOX \
-            /usr/bin/python3 -I -B tests/approved_update_hosted_runner.py
-      - name: Compile reflector and quiet configuration checker
-        run: |
-          cp source/config/urfd.mk source/reflector/urfd.mk
-          make -C source/reflector -j1 DHT=false CRED_SQLITE=false CRED_MYSQL=false CRED_PGSQL=false urfd inicheck
-      - name: Verify ${{ matrix.scenario }} on synthetic Lighttpd host
-        timeout-minutes: 12
-        env:
-          URF_APPROVED_UPDATE_HOSTED_LIGHTTPD: '1'
-          ACCEPTANCE_MODE: ${{ matrix.mode }}
-        run: |
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_EVENT_NAME,RUNNER_OS,ImageOS,URF_APPROVED_UPDATE_HOSTED_LIGHTTPD \
-            /usr/bin/python3 -I -B tests/approved_update_hosted_lighttpd.py "$ACCEPTANCE_MODE"
