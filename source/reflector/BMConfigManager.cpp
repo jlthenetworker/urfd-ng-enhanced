@@ -2258,10 +2258,12 @@ static json BMGeneralConfigEditLocked(const json &cmd)
     if (updated == original) return BMError("No changes to apply");
     json preview=json::array();
     for (const auto &edit : edits) preview.push_back({{"section",edit.first.first},{"key",edit.first.second},{"value",edit.second}});
-    if (action == "apply" && restart) return BMError("Restart-required changes must be staged separately");
     if (action == "apply")
     {
-        if (autolinks)
+        // Restart-required settings are written to the active INI (validated,
+        // backed up, ownership/mode preserved) but never signalled: the running
+        // daemon keeps its current settings until the operator restarts it.
+        if (autolinks || restart)
         {
             auto result = BMCommitConfig(path,original,updated,BMCommitMode::listenerAutolink);
             if (result.value("status",std::string()) != "ok")
@@ -2270,7 +2272,9 @@ static json BMGeneralConfigEditLocked(const json &cmd)
                 return result;
             }
             if (original != updated)
-                result["message"] = "Saved and backed up. Restart the reflector to apply listener autolinks.";
+                result["message"] = autolinks ?
+                    "Saved and backed up. Restart the reflector to apply listener autolinks." :
+                    "Saved and backed up. Restart the reflector to apply these settings; running settings did not change.";
             result["revision"] = BMRevision(updated);
             result["restart_required"] = true;
             result["changes"] = preview;
@@ -2281,7 +2285,7 @@ static json BMGeneralConfigEditLocked(const json &cmd)
         if (saved.ReadData(path)) return BMError("Cannot parse saved configuration");
         auto disk = saved.GetDataCopy();
         auto running = g_Configure.GetDataCopy();
-        if (disk != running) return BMError("Saved and running configuration differ; resolve pending changes before live apply");
+        if (disk != running) return BMError("Saved settings are waiting for a reflector restart. Restart the reflector before making live changes.");
         const bool namesOnly = std::all_of(edits.begin(), edits.end(), [](const auto &edit) {
             return BMIsModuleDescription(edit.first.first, edit.first.second);
         });
