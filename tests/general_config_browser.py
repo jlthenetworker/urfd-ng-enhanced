@@ -48,8 +48,11 @@ def mounted_admin(browser):
                         ]}], running_module_descriptions: {A: fixture.runningName, B: 'Original B'},
                         running_module_protocols: {A: ['M17', 'MMDVM']}};
                     if (command === 'general_config_edit' && data.action === 'apply') {
-                        fixture.savedName = data.changes[0].value;
-                        return {...ok, revision: fixture.revision = 'r2', message: 'Reload requested'};
+                        const restartSave = data.changes.some(c => c.key === 'Modules');
+                        const name = data.changes.find(c => c.key === 'DescriptionA');
+                        if (name) fixture.savedName = name.value;
+                        return {...ok, revision: fixture.revision = 'r2', restart_required: restartSave,
+                            message: restartSave ? 'Saved and backed up. Restart the reflector to apply these settings.' : 'Reload requested'};
                     }
                     if (command === 'general_config_edit' && data.action === 'load') return {...ok, changes: fixture.draft};
                     if (command === 'general_config_edit' && ['stage', 'discard'].includes(data.action)) {
@@ -127,17 +130,22 @@ def check_general_config(browser):
         membership = config.get_by_role('checkbox', name='Enable module C', exact=True)
         membership.check()
         count = page.evaluate("fixture.calls.filter(c => c.command === 'general_config_edit').length")
+        confirm[0] = False
         save.click()
-        expect(status).to_contain_text('Nothing saved')
         expect(name).to_have_value('Saved name')
+        assert 'restart' in dialogs[-1].lower(), dialogs
         assert count == page.evaluate("fixture.calls.filter(c => c.command === 'general_config_edit').length")
         name.fill('Renamed & live')
         confirm[0] = True
         save.click()
-        expect(status).to_contain_text('No restart happened')
-        assert page.evaluate("fixture.calls.filter(c => c.command === 'general_config_edit').at(-1).data.action") == 'stage'
+        expect(status).to_contain_text('Restart the reflector')
+        last = page.evaluate("fixture.calls.filter(c => c.command === 'general_config_edit').at(-1).data")
+        assert last['action'] == 'apply', last
+        assert sorted(c['key'] for c in last['changes']) == ['DescriptionA', 'Modules'], last
+        assert 'live settings in this save also wait' in dialogs[-1].lower(), dialogs
+        assert page.evaluate('fixture.savedName') == 'Renamed & live'
         assert not errors, errors
-        print('[PASS] One-click live save, running readback, draft recovery and restart-only staging', flush=True)
+        print('[PASS] One-click live save, running readback, draft recovery and restart-required save to active INI', flush=True)
 
 
 def check_backup_navigation(browser):
@@ -231,6 +239,12 @@ def check_conditional_drafts(browser):
         modules = config.locator('#general-config-groups summary').get_by_text('Modules', exact=True)
         membership = config.get_by_role('checkbox', name='Enable module C', exact=True)
         dialogs = []
+        advanced = config.locator('#general-config-advanced')
+
+        def stage():
+            if not advanced.evaluate('e => e.open'):
+                advanced.locator('summary').click()
+            config.get_by_role('button', name='Stage draft', exact=True).click()
 
         def accept(dialog):
             dialogs.append(dialog.message)
@@ -250,7 +264,7 @@ def check_conditional_drafts(browser):
         modules.click()
         membership.check()
         concurrent_draft('other-1')
-        save.click()
+        stage()
         expect(note).to_contain_text('Refresh saved settings')
         expect(membership).to_be_checked()
         expect(load).to_be_hidden()
@@ -263,8 +277,7 @@ def check_conditional_drafts(browser):
         expect(load).to_be_visible()
         modules.click()
         membership.check()
-        config.locator('#general-config-advanced summary').click()
-        config.get_by_role('button', name='Stage draft', exact=True).click()
+        stage()
         expect(note).to_contain_text('Draft saved separately')
         assert 'replace' in dialogs[-1].lower(), dialogs
         assert writes()[-1]['draft_revision'] == 'other-1', writes()
@@ -285,7 +298,7 @@ def check_conditional_drafts(browser):
         modules.click()
         membership.check()
         dialogs.clear()
-        save.click()
+        stage()
         expect(note).to_contain_text('Draft saved separately')
         assert writes()[-1]['draft_revision'] == '', writes()
         assert not dialogs, dialogs

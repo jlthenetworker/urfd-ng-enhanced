@@ -195,11 +195,17 @@ def run(urfd, save_faults=False):
                 assert refused['status'] == 'error' and ini.read_bytes() == pending
                 assert admin('general_config_list')['running_module_descriptions']['A'] == 'Local Chat'
                 ini.write_bytes(expected)
-                for edit in [{'section': 'Modules', 'key': 'Modules', 'value': 'ABC'},
-                             {'section': 'Modules', 'key': 'DescriptionZ', 'value': 'Inactive'}]:
-                    refused = admin('general_config_edit', action='apply', revision=after['revision'], changes=[edit])
-                    assert refused['status'] == 'error' and ini.read_bytes() == expected
-                print('[PASS] Old draft applies live; original session, module letters and permissions survive', flush=True)
+                refused = admin('general_config_edit', action='apply', revision=after['revision'],
+                                changes=[{'section': 'Modules', 'key': 'DescriptionZ', 'value': 'Inactive'}])
+                assert refused['status'] == 'error' and ini.read_bytes() == expected
+                # Restart-required settings save to the active INI without signalling the daemon.
+                saved = admin('general_config_edit', action='apply', revision=after['revision'],
+                              changes=[{'section': 'Modules', 'key': 'Modules', 'value': 'ABC'}])
+                assert saved['status'] == 'ok' and saved['restart_required'], saved
+                assert re.search(rb'(?m)^Modules\s*=\s*ABC\s*$', ini.read_bytes()), ini.read_bytes()
+                assert service.poll() is None and admin('status')['modules'] == 'AB'
+                ini.write_bytes(expected)
+                print('[PASS] Old draft applies live; restart-only save writes the INI without restarting; module letters and permissions survive', flush=True)
 
                 fields = next(group['settings'] for group in after['groups'] if group['section'] == 'Modules')
                 assert {'key': 'DescriptionB', 'value': 'Module B', 'policy': 'live'} in fields, 'The inferred name is not editable'

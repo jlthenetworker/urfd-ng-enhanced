@@ -2242,14 +2242,12 @@ async function editGeneralConfig(action) {
         return;
     }
     if (action !== 'discard' && action !== 'load' && !fields.length) { note.textContent = 'No changes to save.'; return; }
-    if ((action === 'save' || action === 'apply') && live && restart) {
-        note.textContent = 'Nothing saved. Save live changes and restart-required changes separately. Undo one kind of edit in the form and save again.';
-        return;
-    }
-    if (action === 'apply' && restart) { note.textContent = 'Restart-required changes must be staged separately.'; return; }
-    if (action === 'save') action = restart ? 'stage' : 'apply';
+    if (action === 'save') action = 'apply';
     if (action === 'apply' && saveRestart && !confirm('Save listener autolinks? Restart the reflector manually to apply them.')) return;
-    if (action === 'apply' && !saveRestart && fields.some(function(f) { return !cfgIsName(f); })) {
+    if (action === 'apply' && restart && !confirm('Save these settings to the reflector configuration? ' +
+        'They take effect after you restart the reflector; running settings will not change until then.' +
+        (live ? ' Live settings in this save also wait for the restart.' : ''))) return;
+    if (action === 'apply' && !saveRestart && !restart && fields.some(function(f) { return !cfgIsName(f); })) {
         var warning = fields.some(function(f) {return f.section === 'Modules' && /^Protocols[A-Z]$/.test(f.key);}) ?
             ' Module permission changes may interrupt traffic on affected modules.' : '';
         if (!confirm('Save and request a live configuration reload?' + warning)) return;
