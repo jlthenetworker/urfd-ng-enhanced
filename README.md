@@ -47,7 +47,7 @@ Captured from a fresh demo install (callsign URF999, example hosts only). Passwo
 
 <img width="1920" height="658" alt="Enhanced Admin portal: DMR networks" src="docs/images/admin-dmr-networks.png" />
 
-<img width="1920" height="1100" alt="Enhanced Admin portal: Maintenance and signed updates" src="docs/images/admin-maintenance.png" />
+<img width="1920" height="1100" alt="Enhanced Admin portal: Maintenance" src="docs/images/admin-maintenance.png" />
 
 **Reflector configuration**
 
