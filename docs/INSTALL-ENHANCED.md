@@ -16,16 +16,6 @@ Answer callsign as `URF` plus three letters/digits, modules as literal letters (
 
 To access the private dashboard: `ssh -N -L 8080:127.0.0.1:8080 USER@SERVER`, then open `http://127.0.0.1:8080/?show=admin`. Sign in as `admin` with the password you chose. Installs with piped input still generate a random password without an extra prompt. The password is stored in the root-private `/usr/local/etc/urfd-ng/urfd.ini`; never post it or copy it into logs.
 
-### Choose whether to enable signed software updates
-
-During a fresh interactive install, `./setup.sh` asks **Enable signed software updates from Admin? [no]**. Press Enter to leave the updater off, or answer `yes` to set it up. No command-line switches are needed.
-
-To opt in, run `./setup.sh` as your normal user from a trusted, clean Git checkout, with no switches. Setup handles elevation when needed. Answer **yes** when asked **Enable signed software updates from Admin?** Setup uses the bundled publisher public key and verifies it against the pinned fingerprint; you do not need to supply a key file or fingerprint. If setup cannot verify enrollment, it will not treat the updater as ready.
-
-Setup reads the installer revision from that checkout before it installs anything, so the checkout must be a Git clone, not a copied folder. A clone owned by your login account works, and so does a root-administered clone (for example one made with `sudo git clone` under `/opt`) when the checkout and every parent directory are root-owned and not group- or world-writable. If setup stops because the folder is not a Git clone, is owned by a different ordinary account, or sits under a writable parent, clone the repository again as your normal user in your home folder and rerun `./setup.sh` from there, or answer `no` to signed updates. Setup does not override Git's ownership check.
-
-Opting in enrolls the updater in manual mode and starts its timer, which schedules checks for signed updates. It does not install updates automatically. After the host reports a successful check, use **Admin → Maintenance → Signed software update** to review and approve an available update. If you leave updates off, that panel will report that software updates are unavailable.
-
 ### What's included on a fresh install
 
 Run `./setup.sh` from a current Enhanced checkout on a fresh VM. It builds the reflector from that checkout and installs the matching dashboard in one pass; there is no second update to run afterward. Admin includes outbound MMDVM client editing, native **URF Peer Links**, and the reflector configuration **Save changes** workflow, including live names for existing modules.

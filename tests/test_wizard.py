@@ -13,23 +13,6 @@ def load_wizard():
         return import_module('wizard')
 
 class WizardTests(unittest.TestCase):
-    def test_updater_bootstrap_installs_only_missing_opt_in_packages(self):
-        wizard = load_wizard()
-        missing = ('bubblewrap', 'libseccomp2')
-
-        def query(args, **kwargs):
-            absent = args[-1] in missing
-            return subprocess.CompletedProcess(args, int(absent), '' if absent else 'installed')
-
-        with patch.object(wizard.subprocess, 'run', side_effect=query), \
-                patch.object(wizard, 'run') as run, patch.object(wizard.shutil, 'which', return_value=True), \
-                patch.object(wizard.Path, 'is_file', return_value=True):
-            wizard.ensure_prerequisites()
-            run.assert_not_called()
-            wizard.ensure_prerequisites(approved_updates=True)
-            self.assertEqual([call.args for call in run.call_args_list], [
-                ('/usr/bin/apt-get', 'update'), ('/usr/bin/apt-get', 'install', '-y', *missing)])
-
     def test_package_bootstrap_only_installs_missing_and_blocks_stock_nginx(self):
         wizard = load_wizard()
         for missing, fail in (((), False), (('build-essential',), False),
@@ -331,7 +314,7 @@ class WizardTests(unittest.TestCase):
                 self.assertEqual(bool(tls),https)
                 self.assertEqual(options.get('bind')=='0.0.0.0',public)
                 self.assertIn('Choose',output.getvalue())
-                self.assertIn('Enable signed software updates from Admin? [no]',output.getvalue())
+                self.assertNotIn('software updates',output.getvalue())
                 self.assertEqual('HTTPS dependency: certbot' in output.getvalue(),https)
     def test_menu_elevates_only_after_install_selection(self):
         from unittest.mock import patch
@@ -351,17 +334,14 @@ class WizardTests(unittest.TestCase):
                     escalate.assert_called_once_with(expected_flags)
                 else:
                     escalate.assert_not_called()
-    def test_interactive_fresh_install_enrolls_from_the_menu_without_flags(self):
+    def test_interactive_fresh_install_does_not_offer_admin_updates(self):
         wizard=load_wizard()
-        revision='a'*40
-        stream=io.StringIO('4\nwrong\nyes\n')
-        import sys
-        source = MagicMock(current_revision=MagicMock(return_value=revision))
-        with patch.dict(os.environ,{},clear=True), patch.dict(sys.modules,{'fresh_update_source':source}), patch.object(stream,'isatty',return_value=True), patch('sys.stdin',stream), patch('sys.stdout',new_callable=io.StringIO) as output, patch.object(os,'geteuid',return_value=1000), patch.object(wizard,'elevate_install',return_value=0) as elevate, patch.object(wizard,'install') as install:
+        stream=io.StringIO('4\n')
+        with patch.dict(os.environ,{},clear=True), patch.object(stream,'isatty',return_value=True), patch('sys.stdin',stream), patch('sys.stdout',new_callable=io.StringIO) as output, patch.object(os,'geteuid',return_value=1000), patch.object(wizard,'elevate_install',return_value=0) as elevate, patch.object(wizard,'install') as install:
             self.assertIsNone(wizard.main([]))
-        elevate.assert_called_once_with(['--install','--https','--public-radio','--approved-update-installed='+revision,f'--approved-update-signing-key={pathlib.Path(wizard.__file__).resolve().with_name("update-publisher.pub")}','--approved-update-fingerprint=SHA256:pP1tA9wp+lzQV9l6Ks2x87AJCUoRBgemzwyUEO6sryo','--enable-approved-update-timer'])
+        elevate.assert_called_once_with(['--install','--https','--public-radio'])
         install.assert_not_called()
-        self.assertIn('Enable signed software updates from Admin? [no]',output.getvalue())
+        self.assertNotIn('software updates',output.getvalue())
 
     def test_direct_sudo_install_does_not_prompt_on_a_possibly_recorded_terminal(self):
         wizard=load_wizard()
